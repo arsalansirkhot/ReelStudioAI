@@ -45,7 +45,8 @@ SFX_DIR = Path(__file__).resolve().parent / "sfx"
 SOUNDS = {"Camera shutter": "flash_shutter.wav", "Whoosh": "flash_whoosh.wav", "No sound": None}
 SOUND_FILE = "hook_sfx.wav"
 # finished template renders in the project folder (previews and hooked copies left out)
-SOURCES = ("talking1_*.mp4", "template2_*.mp4", "template3_*.mp4", "talking3_*.mp4")
+# finished videos, with or without the project name in front ("maanjhi_talking1_9x16.mp4")
+SOURCES = ("*talking1_*.mp4", "*template2_*.mp4", "*template3_*.mp4", "*talking3_*.mp4")
 SKIP = ("talking1_source", "_preview", "_hook", "_still")
 PRETTY = {"talking1": "capturedbytahaa", "template2": "poorvayy", "template3": "vlogs", "talking3": "aarav"}
 
@@ -155,13 +156,13 @@ def finished_videos(project_dir):
     vids = []
     for pat in SOURCES:
         for p in project_dir.glob(pat):
-            if not any(s in p.stem for s in SKIP):
+            if not any(s in p.stem for s in SKIP) and p not in vids:
                 vids.append(p)
     return sorted(vids, key=lambda p: p.stat().st_mtime, reverse=True)
 
 
 def label(p):
-    name = PRETTY.get(p.stem.split("_")[0], p.stem)
+    name = PRETTY.get(_template_key(p.stem), p.stem)
     when = datetime.datetime.fromtimestamp(p.stat().st_mtime).strftime("%d %b %H:%M")
     return f"{name} · {p.name} · rendered {when}"
 
@@ -251,8 +252,12 @@ def build_finish(project_dir, project, A, key, s):
     return path, props, src, fmt
 
 
-def render_finish(project_dir, props_path, key, fmt):
-    out = project_dir / f"{key}_{fmt.replace(':', 'x')}_hook.mp4"
+def _template_key(stem):
+    return next((x for x in str(stem).split("_") if x in PRETTY), None)
+
+
+def render_finish(project_dir, props_path, key, fmt, out_name=None):
+    out = project_dir / (out_name or f"{key}_{fmt.replace(':', 'x')}_hook.mp4")
     if out.exists():
         out.unlink()
     t1.run_remotion(["render", "src/index.ts", "Finish", str(out), f"--props={props_path}", "--crf=18"], project_dir)
@@ -456,7 +461,7 @@ def step(project_dir, project, A):
     # ---- 4. render
     with st.expander("4 · Render", expanded=True):
         if is_carry:
-            out_name = f"{key}_{fmt.replace(':', 'x')}_hook.mp4"
+            out_name = A["final_name"](project, f"{key}_{fmt.replace(':', 'x')}_hook.mp4")
             st.caption(f"Renders {t1.CARRY_TEMPLATES[key][1]} with the hook in one go: {out_name}. About 2-4 minutes "
                        "for a 35 s video.")
         else:
@@ -475,7 +480,9 @@ def step(project_dir, project, A):
         if rc.button("Render with the hook", type="primary", key=f"vh_render_{pid}", use_container_width=True):
             try:
                 with st.spinner("Rendering with Remotion..."):
-                    out = (render_finish(project_dir, props_path, key, fmt) if is_carry
+                    out = (render_finish(project_dir, props_path, key, fmt,
+                                         A["final_name"](project, f"{key}_{fmt.replace(':', 'x')}_hook.mp4"))
+                           if is_carry
                            else render(project_dir, props_path, src))
                 st.session_state[f"vh_out_{pid}"] = str(out)
             except Exception as exc:

@@ -249,9 +249,11 @@ def step(A, idx):
         else:
             st.caption(f"These videos differ in size, frame rate or sound, so they are re-encoded to the first video's "
                        f"size ({clips[0]['w']}×{clips[0]['h']}). This takes a while (roughly the length of the video).")
-        name = st.text_input("Name (the merged video and the project)", value=f"merged_{Path(clips[0]['name']).stem}",
-                             key="merge_name", help="Used for the merged video, the project folder and the names "
-                                                    "of the videos you download.")
+        default_name = f"merged_{Path(clips[0]['name']).stem}"
+        typed = st.text_input("Project name", key="merge_pname", placeholder=f"e.g. Diwali reel (blank = {default_name})",
+                              help="Used for the merged video, the project folder and the names of the videos you "
+                                   "download.")
+        name = typed.strip() or default_name
         go, save_only = st.columns([1, 1])
         if save_only.button("Merge and save the video only", disabled=len(clips) < 2, key="merge_save",
                             use_container_width=True,
@@ -292,6 +294,7 @@ def step(A, idx):
                 project["merged_from"] = [c["name"] for c in clips]
                 A["save_project"](project_dir, project)
                 clear_stage(A)
+                st.session_state.pop("merge_pname", None)  # the next merge starts with an empty name
                 st.session_state["merge_done"] = f"Merged {len(clips)} videos ({how}) into {out.name}."
                 st.session_state["_select_pid"] = project["project_id"]
                 ok = True

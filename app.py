@@ -250,13 +250,27 @@ TEMPLATE_FILE_NAMES = {"talking1": "capturedbytahaa", "template2": "poorvayy", "
                        "template3": "vlogs", "export": "export"}
 
 
+def final_name(project, fname):
+    """A finished video's file name with the project name in front: 'maanjhi_talking1_9x16.mp4'."""
+    name = (project or {}).get("name")
+    return f"{folder_name(name)}_{fname}" if name else fname
+
+
+def template_key(stem, keys):
+    """Which template made a finished video ('talking1', ...), with or without the project name in front."""
+    return next((x for x in str(stem).split("_") if x in keys), None)
+
+
 def download_name(project, fname):
     """Downloaded file named after the project: 'Diwali reel - poorvayy 9x16 hook.mp4'."""
     name = (project or {}).get("name")
     if not name:
         return fname
     p = Path(fname)
-    parts = p.stem.split("_")
+    stem = p.stem
+    if stem.startswith(folder_name(name) + "_"):  # the file already carries the name
+        stem = stem[len(folder_name(name)) + 1:]
+    parts = stem.split("_")
     if parts and parts[0] in TEMPLATE_FILE_NAMES:
         parts[0] = TEMPLATE_FILE_NAMES[parts[0]]
     return f"{folder_name(name)} - {' '.join(x for x in parts if x)}{p.suffix}"
@@ -1332,7 +1346,7 @@ def export_final(project_dir: Path, project: dict, size, fit, style, plan, fx, f
         ass_name = (project_dir / "export_subs.ass").relative_to(APP_DIR).as_posix()
         (APP_DIR / ass_name).write_text(build_ass(cues, w, h, style, motion=motion), encoding="utf-8")
         prepare_export_fonts([style["font"], motion["style"]["font"]])
-    out = project_dir / f"export_{w}x{h}_{fit}{'_zoom' if reframe else ''}.mp4"
+    out = project_dir / final_name(project, f"export_{w}x{h}_{fit}{'_zoom' if reframe else ''}.mp4")
     err = ""
     for fd in (_fontsdir_variants() if ass_name else [""]):
         stm = cut_statements(keep, fps, denoise_filter(project)) + fit_statements("[vc]", fit, w, h, 30, "vb")
@@ -2801,10 +2815,11 @@ def import_panel(idx, expanded):
     with st.expander("Import a new video for this section", expanded=expanded):
         st.caption("Videos up to 1 GB. Nothing leaves this computer. This creates a new project; "
                    "you can switch projects in 📁 Project and settings at the top.")
-        uploaded = st.file_uploader("Choose a video file", type=VIDEO_TYPES, key=f"imp_file_{idx}")
+        n = st.session_state.get("imp_round", 0)  # new boxes after every import, so nothing old is reused
+        uploaded = st.file_uploader("Choose a video file", type=VIDEO_TYPES, key=f"imp_file_{idx}_{n}")
         path_text = st.text_input("Or paste the full path of a video on this computer (faster for very large files)",
-                                  placeholder=r"C:\Users\you\Videos\raw.mov", key=f"imp_path_{idx}")
-        pname = st.text_input("Project name", key=f"imp_name_{idx}", placeholder="e.g. Diwali reel",
+                                  placeholder=r"C:\Users\you\Videos\raw.mov", key=f"imp_path_{idx}_{n}")
+        pname = st.text_input("Project name", key=f"imp_name_{idx}_{n}", placeholder="e.g. Diwali reel",
                               help="Used for the project folder and the names of the videos you download. "
                                    "Blank = the video's file name.")
         have = uploaded is not None or bool(path_text.strip())
@@ -2820,6 +2835,7 @@ def import_panel(idx, expanded):
                 st.error(str(exc))
             if ok:
                 st.session_state["_select_pid"] = project["project_id"]
+                st.session_state["imp_round"] = n + 1
                 goto(STEPS[idx])
 
 
@@ -3010,12 +3026,15 @@ with st.expander("📁 Project and settings", expanded=False):
         current = label_to_dir[chosen]
         cur_dir, cur = current
         rn1, rn2 = st.columns([3, 1])
-        new_name = rn1.text_input("Project name", value=cur.get("name") or cur_dir.name,
-                                  key=f"proj_name_{cur.get('project_id', cur_dir.name)}",
-                                  help="Renames the project and its folder. Downloads are named after it.")
+        name_key = f"proj_name_{cur.get('project_id', cur_dir.name)}"
+        new_name = rn1.text_input("Project name", value=cur.get("name") or cur_dir.name, key=name_key,
+                                  on_change=lambda: st.session_state.update(_rename_now=name_key),
+                                  help="Type a new name and press Enter (or click Rename): renames the project and "
+                                       "its folder. Downloads are named after it.")
         rn2.markdown("<div style='height:1.75rem'></div>", unsafe_allow_html=True)
-        if rn2.button("Rename", key="proj_rename", use_container_width=True,
-                      disabled=not new_name.strip() or new_name.strip() == (cur.get("name") or cur_dir.name)):
+        changed = bool(new_name.strip()) and new_name.strip() != (cur.get("name") or cur_dir.name)
+        enter = st.session_state.pop("_rename_now", None) == name_key
+        if rn2.button("Rename", key="proj_rename", use_container_width=True, disabled=not changed) or (enter and changed):
             try:
                 target = unique_folder(new_name, current=cur_dir)
                 if target.resolve() != cur_dir.resolve():

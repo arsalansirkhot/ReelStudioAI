@@ -65,7 +65,7 @@ def render_video(project_dir, project, A):
     src = t1.source_video(project_dir, project, A)
     props = build_props(project_dir, project, A, src)
     s = settings(project)
-    out = project_dir / f"talking3_{s['format'].replace(':', 'x')}.mp4"
+    out = project_dir / A["final_name"](project, f"talking3_{s['format'].replace(':', 'x')}.mp4")
     t1.run_remotion(["render", "src/index.ts", COMPOSITION, str(out), f"--props={props}", "--crf=18"], project_dir)
     return out
 

@@ -23,7 +23,8 @@ PRESETS = {"mostly kokni": ("mostly", "kokni"), "randomly arsalan": ("randomly",
            "My own text": None}
 SIZES = {"Like the reference": 1.0, "Bigger": 1.4, "Biggest": 1.9}
 COLOURS = {"White card, black text": ("#FDFDFD", "#111111"), "Black card, white text": ("#111111", "#F7F7F7")}
-SOURCES = ("talking1_*.mp4", "template2_*.mp4", "template3_*.mp4", "talking3_*.mp4")
+# finished videos, with or without the project name in front ("maanjhi_talking1_9x16.mp4")
+SOURCES = ("*talking1_*.mp4", "*template2_*.mp4", "*template3_*.mp4", "*talking3_*.mp4")
 SKIP = ("talking1_source", "_preview", "_still", "_outro")
 
 
@@ -39,12 +40,13 @@ def save_settings(project_dir, project, A, **changes):
 
 
 def finished_videos(project_dir):
-    vids = [p for pat in SOURCES for p in project_dir.glob(pat) if not any(s in p.stem for s in SKIP)]
+    vids = list(dict.fromkeys(p for pat in SOURCES for p in project_dir.glob(pat)
+                              if not any(s in p.stem for s in SKIP)))
     return sorted(vids, key=lambda p: p.stat().st_mtime, reverse=True)
 
 
 def label(p):
-    name = vh.PRETTY.get(p.stem.split("_")[0], p.stem)
+    name = vh.PRETTY.get(vh._template_key(p.stem), p.stem)
     hook = " + hook" if p.stem.endswith("_hook") else ""
     when = datetime.datetime.fromtimestamp(p.stat().st_mtime).strftime("%d %b %H:%M")
     return f"{name}{hook} · {p.name} · rendered {when}"
@@ -67,7 +69,7 @@ def build(project_dir, project, A, s, pick, key):
         fmt = mod.settings(project)["format"]
         if s["with_hook"]:
             props["hook"] = vh.hook_props(project_dir, vh.settings(project), project, A, t1.frame_size(fmt, project))
-        out = f"{key}_{fmt.replace(':', 'x')}{'_hook' if s['with_hook'] else ''}_outro.mp4"
+        out = A["final_name"](project, f"{key}_{fmt.replace(':', 'x')}{'_hook' if s['with_hook'] else ''}_outro.mp4")
         total = float(A["probe_video"](project_dir / src).get("duration_seconds") or 1)
     else:
         props = {"base": "Video", "baseProps": {"src": pick}}
