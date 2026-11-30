@@ -56,11 +56,39 @@ from PIL import Image, ImageDraw  # noqa: E402
 FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
 
 st.set_page_config(page_title="Reel Studio AI", page_icon="🎬", layout="wide", initial_sidebar_state="collapsed")
+
+# every section starts collapsed when a page loads (each one stays as you left it while you work on the page)
+if not getattr(st.expander, "_always_collapsed", False):
+    _st_expander = st.expander
+
+    def _collapsed_expander(label, expanded=False, **kw):
+        return _st_expander(label, expanded=False, **kw)
+
+    _collapsed_expander._always_collapsed = True
+    st.expander = _collapsed_expander
 st.markdown("""<style>
-.block-container{max-width:1880px;padding:1rem 2rem 4rem}
+.block-container{max-width:1880px;padding:.6rem 1.6rem 3rem}
+header[data-testid="stHeader"]{background:transparent;height:2.6rem;pointer-events:none}
+header[data-testid="stHeader"] [data-testid="stToolbar"]{pointer-events:auto}
+.block-container{padding-top:2.7rem!important}
+[data-testid="stVerticalBlock"]{gap:.5rem}
+[data-testid="stHorizontalBlock"]{gap:.8rem}
+[data-testid="stExpander"] details summary{padding:.35rem .75rem}
+[data-testid="stExpander"] details summary p{font-weight:600;font-size:.95rem}
+[data-testid="stExpanderDetails"]{padding:.2rem .75rem .6rem}
+[data-testid="stExpander"] details,[data-testid="stExpanderDetails"]{overflow:visible}
+[data-testid="stWidgetLabel"]{min-height:1.1rem;margin-bottom:.1rem}
+[data-testid="stWidgetLabel"] p{font-size:.85rem}
+.stButton>button,.stDownloadButton>button{min-height:2.1rem;padding:.2rem .8rem}
+[data-baseweb="select"]>div{min-height:2.1rem}
+.stTextInput input,.stNumberInput input{padding:.35rem .6rem}
+[data-testid="stCaptionContainer"]{margin-bottom:-.2rem}
+.stSlider [data-baseweb="slider"]{padding-top:.2rem;padding-bottom:0}
+hr{margin:.5rem 0!important}
+video[data-testid="stVideo"],[data-testid="stVideo"] video{max-height:50vh;width:auto!important;max-width:100%;margin:0 auto;display:block}
 @media (max-width:640px){.block-container{padding:1rem .9rem 4rem}}
 div[data-testid="stColumn"]:has(.sticky-preview){position:sticky;top:3.5rem;align-self:flex-start}
-h1{font-size:1.5rem!important} h2{font-size:1.25rem!important} h3{font-size:1.1rem!important}
+h1{font-size:1.15rem!important;padding:.1rem 0 .45rem!important} h2{font-size:1.1rem!important} h3{font-size:1rem!important}
 @media (max-width:640px){.stButton>button,.stDownloadButton>button{width:100%}}
 </style>""", unsafe_allow_html=True)
 
@@ -82,6 +110,11 @@ try:
     import template3_preset
 except Exception:
     template3_preset = None
+# Talking3 add-on: talking3_preset.py (plain phrase captions + big words, like the talking3 reference).
+try:
+    import talking3_preset
+except Exception:
+    talking3_preset = None
 # Visual hook add-on: visualhook_preset.py, an opening effect over a finished template video. Needs talking1_preset.
 try:
     import visualhook_preset
@@ -92,6 +125,11 @@ try:
     import outro_preset
 except Exception:
     outro_preset = None
+# Merge add-on: merge_preset.py, the very first step: join several clips into one video (a new project).
+try:
+    import merge_preset
+except Exception:
+    merge_preset = None
 # Clean-audio add-on: clean_audio_preset.py (DeepFilterNet background noise removal), shown as the first step.
 try:
     import clean_audio_preset
@@ -101,17 +139,22 @@ except Exception:
 STEPS = ["Remove pauses", "Remove repeats", "Subtitles & title"]
 SUBS_IDX = 2  # the subtitles & title step (its footer exports with the caption settings)
 if talking1_preset:
-    STEPS.append("Talking1 style")
+    STEPS.append("capturedbytahaa")  # Talking1 style
 if talking1_preset and template2_preset:
-    STEPS.append("Template 2")
+    STEPS.append("poorvayy")  # Template 2
+if talking1_preset and talking3_preset:
+    STEPS.append("aarav")  # Talking3 style
 if talking1_preset and template2_preset and template3_preset:
-    STEPS.append("Template 3 · Vlog")
+    STEPS.append("vlogs")  # Template 3
 if talking1_preset and visualhook_preset:
     STEPS.append("Visual hook")
 if talking1_preset and visualhook_preset and outro_preset:
     STEPS.append("Outro")
 if clean_audio_preset:  # Clean-audio add-on: first step, so every later step shifts by one
     STEPS.insert(0, "Clean audio")
+    SUBS_IDX += 1
+if merge_preset:  # Merge add-on: before Clean audio
+    STEPS.insert(0, "Merge clips")
     SUBS_IDX += 1
 STEPS = [f"{i} · {name}" for i, name in enumerate(STEPS, 1)]
 VIDEO_TYPES = ["mp4", "mov", "m4v", "mkv"]
@@ -129,6 +172,12 @@ PROFILES = {
         "language": "hi",
         "prompt": "Yeh ek Hinglish video hai. Hindi aur English words mix hote hain, sab Roman script mein likhna hai. Jaise: Aaj kal log kaam mein busy rehte hain, but deadline pe sab complete kar dete hain.",
     },
+}
+PROFILES["English"] = {
+    "description": "English, as spoken. Hindi words mixed in are kept, in Roman letters.",
+    "language": "en",
+    "prompt": "This is an English video. Some Hindi words may be mixed in, written in Roman script. Like: So today "
+              "I'll show you, yaar, how I plan my day and get everything done.",
 }
 LANGUAGE_CHOICES = {"Profile default": None, "Marathi (mr)": "mr", "Hindi (hi)": "hi", "English (en)": "en",
                     "Urdu (ur)": "ur", "Auto-detect (not recommended)": "auto"}
@@ -149,9 +198,6 @@ REF_DIR.mkdir(exist_ok=True)
 
 def cut_presets():
     presets = {k: v for k, v in CUT_PRESETS.items() if k != "Custom"}
-    mine = load_json(MY_STYLE_FILE, None)
-    if isinstance(mine, dict) and "min_silence" in mine and "pad" in mine:
-        presets[MY_STYLE_NAME] = dict(min_silence=float(mine["min_silence"]), pad=float(mine["pad"]))
     presets["Custom"] = None
     return presets
 
@@ -178,6 +224,44 @@ FRAME = 0.02  # silence analysis frame (seconds)
 
 
 # =============================================================== basic helpers
+WIN_RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
+
+
+def folder_name(name: str) -> str:
+    """A project name as a Windows folder / file name: same words, minus characters Windows doesn't allow."""
+    # also no ' , ; [ ] = : ffmpeg reads those specially in the subtitle burn-in path
+    n = re.sub(r"""[<>:"/\\|?*\x00-\x1f',;\[\]=]+""", " ", str(name or "")).strip()
+    n = re.sub(r"\s+", " ", n).strip(" .")[:80].strip(" .")
+    if not n or n.upper() in WIN_RESERVED:
+        n = (n + " project").strip() if n else "project"
+    return n
+
+
+def unique_folder(name: str, current=None) -> Path:
+    """PROJECTS_DIR / name, or 'name (2)', 'name (3)'... if that folder is taken by another project."""
+    base = folder_name(name)
+    cand, k = PROJECTS_DIR / base, 2
+    while cand.exists() and (current is None or cand.resolve() != Path(current).resolve()):
+        cand, k = PROJECTS_DIR / f"{base} ({k})", k + 1
+    return cand
+
+
+TEMPLATE_FILE_NAMES = {"talking1": "capturedbytahaa", "template2": "poorvayy", "talking3": "aarav",
+                       "template3": "vlogs", "export": "export"}
+
+
+def download_name(project, fname):
+    """Downloaded file named after the project: 'Diwali reel - poorvayy 9x16 hook.mp4'."""
+    name = (project or {}).get("name")
+    if not name:
+        return fname
+    p = Path(fname)
+    parts = p.stem.split("_")
+    if parts and parts[0] in TEMPLATE_FILE_NAMES:
+        parts[0] = TEMPLATE_FILE_NAMES[parts[0]]
+    return f"{folder_name(name)} - {' '.join(x for x in parts if x)}{p.suffix}"
+
+
 def safe_name(name: str) -> str:
     name = re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("._")
     return name[:100] or "video"
@@ -223,10 +307,11 @@ def cuda_status():
 
 def list_projects():
     found = []
-    for folder in sorted(PROJECTS_DIR.iterdir(), reverse=True):
+    for folder in PROJECTS_DIR.iterdir():
         p = folder / "project.json"
-        if p.exists():
+        if p.is_file():
             found.append((folder, load_json(p, {})))
+    found.sort(key=lambda fd: (fd[1].get("created_at") or "", fd[0].name), reverse=True)
     return found
 
 
@@ -1024,11 +1109,20 @@ def _hex_rgba(hex_color, opacity_pct):
     return f"rgba({r},{g},{b},{opacity_pct / 100:.2f})"
 
 
+TITLE_PLAYER_MAX_H = 380  # px: about half a laptop screen, whatever the shape (9:16 / 1:1 / 16:9)
+
+
+def title_player_size(size, width=340):
+    """(width, height) of the title preview: 340 px wide, but never taller than TITLE_PLAYER_MAX_H."""
+    w, h = size
+    pw = min(width, int(TITLE_PLAYER_MAX_H * w / h))
+    return pw, int(pw * h / w)
+
+
 def title_player_html(video_path: Path, size, fit, item, ms, style_title, width=340, caps=None, reframe=None):
     """Real-time preview: the cut video plays with the captions and the title drawn over it."""
     w, h = size
-    pw = width
-    ph = int(width * h / w)
+    pw, ph = title_player_size(size, width)
     scale = min(w, h) / 1080
     k = pw / w
     b64 = base64.b64encode(video_path.read_bytes()).decode()
@@ -1371,23 +1465,48 @@ def transcribe(wav_path, profile, model_size, device_choice, custom_prompt, lang
                               hallucination_silence_threshold=2.0, repetition_penalty=1.05, vad_filter=use_vad)
                 if use_vad:
                     kwargs["vad_parameters"] = dict(threshold=0.3, min_silence_duration_ms=700, speech_pad_ms=300)
-                try:
-                    it, info = model.transcribe(audio[a0:b0], **kwargs)
-                except TypeError:  # older faster-whisper without the newer options
-                    kwargs.pop("hallucination_silence_threshold", None)
-                    kwargs.pop("repetition_penalty", None)
-                    it, info = model.transcribe(audio[a0:b0], **kwargs)
-                t0 = a0 / sr
+                part = audio[a0:b0]
+
+                def run(pad, model=model):
+                    """Transcribe this part with `pad` s of silence on both sides (times come back unpadded)."""
+                    z = np.zeros(int(pad * sr), dtype=part.dtype)
+                    clip = np.concatenate([z, part, z]) if pad else part
+                    try:
+                        it_, info_ = model.transcribe(clip, **kwargs)
+                    except TypeError:  # older faster-whisper without the newer options
+                        kwargs.pop("hallucination_silence_threshold", None)
+                        kwargs.pop("repetition_penalty", None)
+                        it_, info_ = model.transcribe(clip, **kwargs)
+                    segs_ = [x for x in it_ if x.text.strip()]
+                    junk = sum(1 for x in segs_ if getattr(x, "compression_ratio", 1.0) > 2.4
+                               or (task == "transcribe" and not script_ok(x.text.strip(), language)))
+                    cover = sum(max(0.0, float(x.end) - float(x.start)) for x in segs_) / max(1e-6, len(part) / sr)
+                    return segs_, info_, pad, (junk, -min(cover, 1.0))
+
+                # Whisper sometimes loops on a short clip (one letter over and over, or the wrong script, or most
+                # of the speech missing). Then try again with a little silence around the clip: that fixes it.
+                best = None
+                for pad in (0.0, 1.0, 0.5, 1.5):
+                    res = run(pad)
+                    if best is None or res[3] < best[3]:
+                        best = res
+                    if res[3][0] == 0 and -res[3][1] >= 0.5:
+                        break
+                it, info, pad, _score = best
+                t0 = a0 / sr - pad
+                lo, hi = a0 / sr, b0 / sr
                 added = []
                 for seg in it:
                     text = seg.text.strip()
                     if not text:
                         continue
-                    words = [{"start": round(float(w.start) + t0, 3), "end": round(float(w.end) + t0, 3),
+                    words = [{"start": round(min(hi, max(lo, float(w.start) + t0)), 3),
+                              "end": round(min(hi, max(lo, float(w.end) + t0)), 3),
                               "word": w.word} for w in (seg.words or [])]
                     low = (getattr(seg, "avg_logprob", 0.0) < -1.0 or getattr(seg, "no_speech_prob", 0.0) > 0.6
                            or getattr(seg, "compression_ratio", 1.0) > 2.4 or (task == "transcribe" and not script_ok(text, language)))
-                    added.append({"start": round(float(seg.start) + t0, 3), "end": round(float(seg.end) + t0, 3),
+                    added.append({"start": round(min(hi, max(lo, float(seg.start) + t0)), 3),
+                                  "end": round(min(hi, max(lo, float(seg.end) + t0)), 3),
                                   "text": text, "words": words, "low": bool(low)})
                 segments += added
                 good = [x["text"] for x in added if not x["low"]]
@@ -1675,7 +1794,7 @@ def clean_path(text):
     return os.path.expanduser(t)
 
 
-def new_project(uploaded, path_text):
+def new_project(uploaded, path_text, project_name=""):
     if uploaded is None:
         raw = path_text.strip().strip('"').strip("'").strip()
         if raw.lower().startswith(("http://", "https://")):
@@ -1699,8 +1818,9 @@ def new_project(uploaded, path_text):
     else:
         name = uploaded.name
     project_id = datetime.now().strftime("%Y%m%d_%H%M%S") + "_" + uuid.uuid4().hex[:6]
-    project_dir = PROJECTS_DIR / project_id
-    project_dir.mkdir(parents=True, exist_ok=True)
+    project_name = (project_name or "").strip() or Path(name).stem
+    project_dir = unique_folder(project_name)
+    project_dir.mkdir(parents=True, exist_ok=False)
     video_name = safe_name(name)
     dest = project_dir / video_name
     if uploaded is not None:
@@ -1712,7 +1832,8 @@ def new_project(uploaded, path_text):
             os.link(src, dest)          # instant on the same drive, no second copy of a large file
         except Exception:
             shutil.copyfile(src, dest)
-    project = {"project_id": project_id, "created_at": datetime.now().isoformat(timespec="seconds"),
+    project = {"project_id": project_id, "name": project_name,
+               "created_at": datetime.now().isoformat(timespec="seconds"),
                "original_filename": name, "video_file": video_name, "status": "Uploaded", "keep_version": 0}
     save_project(project_dir, project)
     return project_dir, project
@@ -1782,7 +1903,7 @@ def reset_to_full(project_dir: Path, project: dict):
 
 
 NO_PROJECT_MSG = "This project has no preview copy (made with an older version). Import the video again in this section."
-FULL_NOTE = "No cut applied: this uses the whole video. You can still remove pauses in step 2."
+FULL_NOTE = "No cut applied: this uses the whole video. You can still remove pauses in Remove pauses."
 
 
 # ===================================================================== steps
@@ -1793,7 +1914,6 @@ def goto(step_label):
 
 def step_draft(project_dir, project):
     pid = project["project_id"]
-    st.subheader("Remove silent parts and background noise")
     if "audio_file" not in project:
         st.warning("This project was made with an older version and has no preview copy. "
                    "Create a new project from the Upload step.")
@@ -1803,136 +1923,63 @@ def step_draft(project_dir, project):
     db, dur_a = audio_levels(str(wav), wav.stat().st_mtime)
     duration = project["video_info"].get("duration_seconds") or dur_a
     cs = project.get("cut_settings") or {}
-    presets_all = cut_presets()
+    presets_all = {k: v for k, v in cut_presets().items() if v}  # no "Custom": nothing to fine-tune now
     presets = list(presets_all)
-    preset = st.selectbox("Cut style", presets,
-                          index=presets.index(cs["preset"]) if cs.get("preset") in presets else 0,
-                          key=f"preset_{pid}")
-    with st.expander("Fine-tune", expanded=preset == "Custom"):
-        offset_db = st.slider("Sensitivity (dB below your normal speech level)", -45, -15,
-                              int(cs.get("offset_db", -30)), 1, key=f"offdb_{pid}",
-                              help="Closer to -15 treats more as silence. If words are being cut, move it left.")
-        if preset == "Custom":
-            min_silence = st.slider("Remove pauses longer than (seconds)", 0.10, 1.5,
-                                    float(cs.get("min_silence", 0.30)), 0.05, key=f"minsil_{pid}")
-            pad = st.slider("Breathing room kept around speech (seconds)", 0.0, 0.4,
-                            float(cs.get("pad", 0.08)), 0.01, key=f"pad_{pid}")
-        else:
-            min_silence, pad = presets_all[preset]["min_silence"], presets_all[preset]["pad"]
-            st.caption(f"This style removes pauses longer than {min_silence}s and keeps {pad}s around speech. "
-                       "Choose Custom to change these.")
-    with st.expander("Optional: learn my editing style from my own finished reels"):
-        st.caption("Put 2 to 6 of your finished talking-head reels in this folder, then click Analyse.")
-        st.code(str(REF_DIR), language="text")
-        st.caption("It measures how long the pauses are in your reels and saves a cut style that matches. "
-                   "Works best on reels without loud background music.")
-        vids = sorted(v for v in REF_DIR.iterdir() if v.is_file() and v.suffix.lower().lstrip(".") in VIDEO_TYPES)
-        st.write(f"{len(vids)} reference video(s) found.")
-        if st.button("Analyse my reference reels", disabled=not vids, key=f"ref_{pid}"):
-            try:
-                with st.spinner("Analysing your reels..."):
-                    results = [r for r in (analyse_reference(v) for v in vids) if r]
-                    learned = learn_style(results)
-                st.session_state["ref_results"] = (results, learned)
-            except Exception as exc:
-                st.error(str(exc))
-        ref_res = st.session_state.get("ref_results")
-        if ref_res:
-            results, learned = ref_res
-            st.dataframe(pd.DataFrame([{
-                "Video": r["name"], "Length (s)": r["duration"], "Speech %": r["speech_pct"], "Phrases": r["runs"],
-                "Median pause (s)": round(float(np.median(r["gaps"])), 2) if r["gaps"] else None}
-                for r in results]), hide_index=True, use_container_width=True)
-            if learned:
-                st.success(f"Learned: remove pauses longer than {learned['min_silence']}s and keep {learned['pad']}s "
-                           f"around speech (your typical pause is {learned['median_pause']}s).")
-                if st.button("Save as my cut style", key=f"refsave_{pid}"):
-                    MY_STYLE_FILE.write_text(json.dumps(learned), encoding="utf-8")
-                    st.rerun()
-            else:
-                st.warning("Not enough phrases found to learn from. Try longer talking-head reels.")
-    if clean_audio_preset and project.get("audio_clean"):  # Clean-audio add-on: already cleaned in step 1
-        st.caption("Background noise: already removed in step 1 (Clean audio). Pauses are found on the clean audio.")
-    elif clean_audio_preset:
-        st.caption("Background noise: for the best result, clean the audio in step 1 (Clean audio) first.")
-    if not (clean_audio_preset and project.get("audio_clean")):
-        st.markdown("**Background noise reduction (optional, basic)**")
-        dn_old = project.get("denoise") or {"on": False, "level": 12}
-        d1, d2 = st.columns([1, 2])
-        dn_on = d1.checkbox("Reduce background noise", value=bool(dn_old.get("on", False)), key=f"dn_on_{pid}")
-        dn_level = d2.slider("Strength (dB of noise removed)", 6, 30, int(dn_old.get("level", 12)),
-                             key=f"dn_lv_{pid}",
-                             help="12 is gentle. Raise it for fan or street noise; too high makes the voice sound watery.")
-        dn_new = dict(on=dn_on, level=dn_level)
-        if dn_new != project.get("denoise"):
-            project["denoise"] = dn_new
-            save_project(project_dir, project)
-        if project.get("keep") and st.button("Apply noise setting to the preview", key=f"dn_apply_{pid}"):
-            with st.spinner("Rendering..."):
-                render_review(project_dir, project)
-            st.rerun()
-    raw, thr = compute_keep(db, duration, offset_db, min_silence, pad)
-    keep = snap_keep(raw, fps, duration)
-    if not keep:
-        st.warning("No speech detected with these settings. Move the sensitivity slider towards -45.")
-        return
-    _, kept = _offsets(keep)
-    m1, m2 = st.columns(2)
-    m1.metric("Original", f"{duration:.1f}s")
-    m2.metric("After cut", f"{kept:.1f}s")
-    m3, m4 = st.columns(2)
-    m3.metric("Removed", f"{duration - kept:.1f}s")
-    m4.metric("Clips", len(keep))
-    st.image(levels_image(db, thr, keep, duration), use_container_width=True,
-             caption="Loudness over time. Green = kept, red line = silence threshold.")
-    if project.get("keep") and not project.get("keep_is_full"):
-        st.info("A cut already exists for this project. Creating the draft again replaces it and discards "
-                "your earlier cut.")
-    if st.button("Create draft cut and preview", type="primary"):
-        try:
-            with st.spinner("Rendering the draft preview..."):
-                project["cut_settings"] = dict(preset=preset, offset_db=offset_db, min_silence=min_silence,
-                                               pad=pad, threshold_db=thr)
-                apply_keep(project_dir, project, keep, as_draft=True)
-            st.rerun()
-        except Exception as exc:
-            st.error(str(exc))
-    if st.button("Skip: use the whole video without cutting", key=f"skipcut_{pid}"):
-        reset_to_full(project_dir, project)
-        st.rerun()
     review = project_dir / "review_cut.mp4"
-    st.markdown("**Listen**")
-    la, lb = st.columns(2)
-    if la.button("Hear original audio (first 60 s)", key=f"aud_o_{pid}"):
-        try:
-            with st.spinner("Preparing..."):
-                st.session_state[f"aud_o_path_{pid}"] = str(render_audio_preview(
-                    project_dir, project, [(0.0, min(duration, 60.0))], False, "audio_original.wav"))
-        except Exception as exc:
-            st.error(str(exc))
-    if lb.button("Hear audio after cut + noise reduction (first 60 s)", key=f"aud_p_{pid}"):
-        try:
-            with st.spinner("Preparing..."):
-                clipped, acc = [], 0.0
-                for a, b in keep:
-                    if acc >= 60.0:
-                        break
-                    b2 = min(b, a + (60.0 - acc))
-                    clipped.append((a, b2))
-                    acc += b2 - a
-                st.session_state[f"aud_p_path_{pid}"] = str(render_audio_preview(
-                    project_dir, project, clipped, True, "audio_processed.wav"))
-        except Exception as exc:
-            st.error(str(exc))
-    for lab, key, col in (("Original", f"aud_o_path_{pid}", la), ("After cut + noise reduction", f"aud_p_path_{pid}", lb)):
-        pth = st.session_state.get(key)
-        if pth and Path(pth).exists():
-            col.caption(lab)
-            col.audio(Path(pth).read_bytes(), format="audio/wav")
-    if project.get("keep") and not project.get("keep_is_full") and review.exists():
-        st.markdown("**Current draft**")
-        vc, _ = st.columns([1, 2])
-        vc.video(str(review))
+    has_draft = bool(project.get("keep") and not project.get("keep_is_full") and review.exists())
+    with st.expander("Cut pauses", expanded=True):
+        ctrl, vid = st.columns([3, 2]) if has_draft else (st.container(), None)
+        with ctrl:
+            p1, _ = st.columns([2, 3])
+            preset = p1.selectbox("Cut style", presets,
+                                  index=presets.index(cs["preset"]) if cs.get("preset") in presets else 0,
+                                  key=f"preset_{pid}")
+            # no fine-tuning: the preset decides; sensitivity as last saved (default -30 dB)
+            offset_db = int(cs.get("offset_db", -30))
+            min_silence, pad = presets_all[preset]["min_silence"], presets_all[preset]["pad"]
+            if not (clean_audio_preset and project.get("audio_clean")):
+                dn_old = project.get("denoise") or {"on": False, "level": 12}
+                d1, d2, d3 = st.columns([2, 3, 2])
+                dn_on = d1.checkbox("Reduce background noise (basic)", value=bool(dn_old.get("on", False)),
+                                    key=f"dn_on_{pid}", help="For the best result, clean the audio in Clean audio "
+                                                             "first instead.")
+                dn_level = d2.slider("Strength (dB of noise removed)", 6, 30, int(dn_old.get("level", 12)),
+                                     key=f"dn_lv_{pid}",
+                                     help="12 is gentle. Raise it for fan or street noise; too high makes the voice "
+                                          "sound watery.")
+                dn_new = dict(on=dn_on, level=dn_level)
+                if dn_new != project.get("denoise"):
+                    project["denoise"] = dn_new
+                    save_project(project_dir, project)
+                if project.get("keep") and d3.button("Apply to the preview", key=f"dn_apply_{pid}"):
+                    with st.spinner("Rendering..."):
+                        render_review(project_dir, project)
+                    st.rerun()
+            raw, thr = compute_keep(db, duration, offset_db, min_silence, pad)
+            keep = snap_keep(raw, fps, duration)
+            if not keep:
+                st.warning("No speech detected in this video.")
+                return
+            _, kept = _offsets(keep)
+            st.caption(f"{duration:.1f} s → {kept:.1f} s · {duration - kept:.1f} s removed · {len(keep)} clips"
+                       + (" · making the draft again replaces your current cut" if has_draft else ""))
+            c1, c2 = st.columns(2)
+            if c1.button("Create draft cut and preview", type="primary", use_container_width=True):
+                try:
+                    with st.spinner("Rendering the draft preview..."):
+                        project["cut_settings"] = dict(preset=preset, offset_db=offset_db, min_silence=min_silence,
+                                                       pad=pad, threshold_db=thr)
+                        apply_keep(project_dir, project, keep, as_draft=True)
+                    st.rerun()
+                except Exception as exc:
+                    st.error(str(exc))
+            if c2.button("Skip: use the whole video", key=f"skipcut_{pid}", use_container_width=True):
+                reset_to_full(project_dir, project)
+                st.rerun()
+        if vid is not None:
+            with vid:
+                st.caption("Current draft")
+                st.video(str(review))
 
 
 # ---------------------------------------------------------------- remove repeats: timeline + retake finder
@@ -2104,7 +2151,7 @@ def _selection_clip(event):
 # ---------------------------------------------------------------- cut player: mark start / end while watching
 CUT_PLAYER_CSS = """
 .cp{font-family:var(--st-font, sans-serif);color:var(--st-text-color, inherit)}
-.cp video{width:100%;border-radius:8px;background:#000;display:block}
+.cp video{width:auto;max-width:100%;max-height:50vh;margin:0 auto;border-radius:8px;background:#000;display:block}
 .cp .row{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:8px}
 .cp button{font:inherit;font-size:14px;padding:6px 12px;border-radius:8px;cursor:pointer;
   border:1px solid rgba(128,128,128,.45);background:transparent;color:inherit}
@@ -2231,13 +2278,10 @@ def cut_player(video_path, start, key):
 
 def step_review(project_dir, project):
     pid = project["project_id"]
-    st.subheader("Review the cut and remove retakes")
     keep = ensure_keep(project_dir, project)
     if not keep:
         st.info(NO_PROJECT_MSG)
         return
-    if project.get("keep_is_full"):
-        st.info(FULL_NOTE + " You can also trim the whole video here.")
     offs, total = _offsets(keep)
     dur = project["video_info"].get("duration_seconds") or total
     review = project_dir / "review_cut.mp4"
@@ -2250,166 +2294,134 @@ def step_review(project_dir, project):
     words = review_words_now(project)
     clip_words, retake, ranges = find_repeats(keep, words)
 
+    with st.expander("Find and remove repeats", expanded=True):
     # ---- find repeats (listen once; words are reused after every cut)
-    a, b = st.columns([3, 1])
-    if words:
-        n_sugg = len(retake) + len(ranges)
-        a.caption(f"{len(keep)} clips · {total:.1f}s (original {dur:.1f}s) · "
-                  + (f"**{n_sugg} likely repeat(s) found**: red on the timeline and pre-ticked below."
-                     if n_sugg else "No repeats found. Check the timeline and remove anything else you don't want."))
-    else:
-        a.caption(f"{len(keep)} clips · {total:.1f}s (original {dur:.1f}s). Click **Find repeats**: the app listens "
-                  "to the cut once (about a minute), shows what was said in every clip and marks the retakes.")
-    if b.button("🔎 Find repeats" if not project.get("review_words") else "🔎 Listen again", key=f"listen_{pid}",
-                type="primary" if not words else "secondary", use_container_width=True):
-        try:
-            with st.spinner("Listening to the cut..."):
-                listen_for_review(project_dir, project)
-            st.rerun()
-        except Exception as exc:
-            st.error(str(exc))
+        a, b = st.columns([3, 1])
+        if words:
+            n_sugg = len(retake) + len(ranges)
+            a.caption(f"{len(keep)} clips · {total:.1f}s (original {dur:.1f}s) · "
+                      + (f"**{n_sugg} likely repeat(s) found**: pre-ticked below." if n_sugg else "No repeats found."))
+        else:
+            a.caption(f"{len(keep)} clips · {total:.1f}s (original {dur:.1f}s)")
+        if b.button("🔎 Find repeats" if not project.get("review_words") else "🔎 Listen again", key=f"listen_{pid}",
+                    type="primary" if not words else "secondary", use_container_width=True):
+            try:
+                with st.spinner("Listening to the cut..."):
+                    listen_for_review(project_dir, project)
+                st.rerun()
+            except Exception as exc:
+                st.error(str(exc))
 
-    # ---- timeline
-    view = (0.0, total)
-    if total > 45:
-        view = st.slider("Timeline window (seconds)", 0.0, float(round(total, 1)), (0.0, float(min(total, 40.0))), 1.0,
-                         key=f"tlwin_{pid}_{kv}")
-    ticked_default = set(retake)
-    event = review_timeline(keep, words, retake, ticked_default, ranges, view, key=f"tl_{pid}_{kv}")
-    rng = _selection_range(event)
-    pick = _selection_clip(event)
-    if rng and rng[1] - rng[0] >= 0.05:
-        st.session_state[jump_key] = float(round(max(0.0, rng[0]), 1))
-        said = " ".join(w["word"] for w in words if rng[0] <= (w["start"] + w["end"]) / 2 < rng[1])
-        c1, c2 = st.columns([3, 1])
-        c1.info(f"Selected **{rng[0]:.2f} – {rng[1]:.2f} s**" + (f": “{said}”" if said else "")
-                + ". The player below starts here.")
-        if c2.button("✂ Remove this part", type="primary", key=f"cutsel_{pid}_{kv}", use_container_width=True):
-            try:
-                with st.spinner("Applying and rendering..."):
-                    apply_keep(project_dir, project, remove_output_ranges(keep, [rng]))
-                st.rerun()
-            except Exception as exc:
-                st.error(str(exc))
-    elif pick is not None and pick < len(keep):
-        st.session_state[jump_key] = float(round(offs[pick], 1))
-        said = " ".join(w["word"] for w in clip_words[pick])
-        c1, c2 = st.columns([3, 1])
-        c1.info(f"Clip **{pick + 1}** selected ({offs[pick]:.2f} s)" + (f": “{said}”" if said else "")
-                + ". The player below starts here.")
-        if c2.button(f"✂ Remove clip {pick + 1}", type="primary", key=f"cutclip_{pid}_{kv}", use_container_width=True):
-            try:
-                with st.spinner("Applying and rendering..."):
-                    apply_keep(project_dir, project, [k for i, k in enumerate(keep) if i != pick])
-                st.rerun()
-            except Exception as exc:
-                st.error(str(exc))
-    else:
-        st.caption("Click a clip to play it, or drag across the timeline to select a part. Double-click to clear. "
-                   "To cut something the app didn't find, mark it in the player below while you watch.")
+        ticked_default = set(retake)
 
-    left, right = st.columns([5, 7])
-    with left:
-        st.markdown("**Watch and mark a part to cut**")
-        marked = cut_player(review, st.session_state.get(jump_key, 0.0), key=f"cutplayer_{pid}")
-        if marked:
-            try:
-                with st.spinner(f"Removing {marked[0]:.2f}–{marked[1]:.2f} s and rendering..."):
-                    apply_keep(project_dir, project, remove_output_ranges(keep, [marked]))
-                st.session_state[f"jump_{pid}_{kv + 1}"] = float(max(0.0, marked[0] - 1.0))
-                st.rerun()
-            except Exception as exc:
-                st.error(str(exc))
-        b1, b2 = st.columns(2)
-        if b1.button("Undo last change", disabled=not project.get("keep_history")):
-            project["keep"] = project["keep_history"].pop()
-            project["keep_version"] = kv + 1
-            with st.spinner("Rendering..."):
-                render_review(project_dir, project)
-            save_project(project_dir, project)
-            st.rerun()
-        if b2.button("Reset to draft", disabled=not project.get("draft_keep")):
-            project["keep"] = project["draft_keep"]
-            project["keep_history"] = []
-            project["keep_version"] = kv + 1
-            with st.spinner("Rendering..."):
-                render_review(project_dir, project)
-            save_project(project_dir, project)
-            st.rerun()
-    with right:
-        st.markdown("**Clips**: tick the ones to remove (suggested retakes are already ticked)")
-        rows = []
-        for i, (a_, b_) in enumerate(keep):
-            note = f"⚠ retake of clip {retake[i] + 1}" if i in retake else ""
-            rows.append({"Remove": i in ticked_default, "Clip": i + 1, "Starts (s)": round(offs[i], 2),
-                         "Length (s)": round(b_ - a_, 2),
-                         "What was said": " ".join(w["word"] for w in clip_words[i]) if words else "(click Find repeats)",
-                         "Note": note})
-        clips_df = st.data_editor(
-            pd.DataFrame(rows), hide_index=True, use_container_width=True, height=35 * (len(rows) + 1) + 20,
-            disabled=["Clip", "Starts (s)", "Length (s)", "What was said", "Note"], key=f"clips_{pid}_{kv}",
-            column_config={"Remove": st.column_config.CheckboxColumn(width="small"),
-                           "Clip": st.column_config.NumberColumn(width="small"),
-                           "Starts (s)": st.column_config.NumberColumn(format="%.2f", width="small"),
-                           "Length (s)": st.column_config.NumberColumn(format="%.2f", width="small"),
-                           "What was said": st.column_config.TextColumn(width="large")})
-        if st.button("Remove ticked clips", type="primary"):
-            drop = {int(r["Clip"]) - 1 for _, r in clips_df.iterrows() if r["Remove"]}
-            if not drop:
-                st.warning("Tick at least one clip.")
-            else:
+        left, right = st.columns([5, 7])
+        with left:
+            st.markdown("**Watch and mark a part to cut**")
+            marked = cut_player(review, st.session_state.get(jump_key, 0.0), key=f"cutplayer_{pid}")
+            if marked:
                 try:
-                    with st.spinner("Applying and rendering..."):
-                        apply_keep(project_dir, project, [k for i, k in enumerate(keep) if i not in drop])
+                    with st.spinner(f"Removing {marked[0]:.2f}–{marked[1]:.2f} s and rendering..."):
+                        apply_keep(project_dir, project, remove_output_ranges(keep, [marked]))
+                    st.session_state[f"jump_{pid}_{kv + 1}"] = float(max(0.0, marked[0] - 1.0))
                     st.rerun()
                 except Exception as exc:
                     st.error(str(exc))
-        st.markdown("**Repeated words inside a clip**" + (" (found automatically, untick any you want to keep)"
-                                                          if ranges else ""))
-        rdf = pd.DataFrame([{"Remove": True, **r} for r in ranges] or [],
-                           columns=["Remove", "From (s)", "To (s)", "Words"])
-        st.caption("You can also add your own rows: From and To are seconds in the player.")
-        ranges_df = st.data_editor(rdf, num_rows="dynamic", hide_index=True, use_container_width=True,
-                                   height=35 * (max(len(rdf), 1) + 2) + 3, key=f"ranges_{pid}_{kv}",
-                                   column_config={"Remove": st.column_config.CheckboxColumn(width="small", default=True),
-                                                  "From (s)": st.column_config.NumberColumn(format="%.2f", step=0.05),
-                                                  "To (s)": st.column_config.NumberColumn(format="%.2f", step=0.05),
-                                                  "Words": st.column_config.TextColumn(width="large")})
-        if st.button("Remove these parts"):
-            sel = []
-            for _, r in ranges_df.iterrows():
-                if (r.get("Remove") is not False and pd.notna(r["From (s)"]) and pd.notna(r["To (s)"])
-                        and r["To (s)"] > r["From (s)"]):
-                    sel.append((float(r["From (s)"]), float(r["To (s)"])))
-            if not sel:
-                st.warning("Add or tick at least one row with To greater than From.")
-            else:
-                try:
-                    with st.spinner("Applying and rendering..."):
-                        apply_keep(project_dir, project, remove_output_ranges(keep, sel))
-                    st.rerun()
-                except Exception as exc:
-                    st.error(str(exc))
+            b1, b2 = st.columns(2)
+            if b1.button("Undo last change", disabled=not project.get("keep_history")):
+                project["keep"] = project["keep_history"].pop()
+                project["keep_version"] = kv + 1
+                with st.spinner("Rendering..."):
+                    render_review(project_dir, project)
+                save_project(project_dir, project)
+                st.rerun()
+            if b2.button("Reset to draft", disabled=not project.get("draft_keep")):
+                project["keep"] = project["draft_keep"]
+                project["keep_history"] = []
+                project["keep_version"] = kv + 1
+                with st.spinner("Rendering..."):
+                    render_review(project_dir, project)
+                save_project(project_dir, project)
+                st.rerun()
+        with right:
+            st.markdown("**Clips**: tick the ones to remove (suggested retakes are already ticked)")
+            rows = []
+            for i, (a_, b_) in enumerate(keep):
+                note = f"⚠ retake of clip {retake[i] + 1}" if i in retake else ""
+                rows.append({"Remove": i in ticked_default, "Clip": i + 1, "Starts (s)": round(offs[i], 2),
+                             "Length (s)": round(b_ - a_, 2),
+                             "What was said": " ".join(w["word"] for w in clip_words[i]) if words else "(click Find repeats)",
+                             "Note": note})
+            clips_df = st.data_editor(
+                pd.DataFrame(rows), hide_index=True, use_container_width=True, height=35 * (len(rows) + 1) + 20,
+                disabled=["Clip", "Starts (s)", "Length (s)", "What was said", "Note"], key=f"clips_{pid}_{kv}",
+                column_config={"Remove": st.column_config.CheckboxColumn(width="small"),
+                               "Clip": st.column_config.NumberColumn(width="small"),
+                               "Starts (s)": st.column_config.NumberColumn(format="%.2f", width="small"),
+                               "Length (s)": st.column_config.NumberColumn(format="%.2f", width="small"),
+                               "What was said": st.column_config.TextColumn(width="large")})
+            if st.button("Remove ticked clips", type="primary"):
+                drop = {int(r["Clip"]) - 1 for _, r in clips_df.iterrows() if r["Remove"]}
+                if not drop:
+                    st.warning("Tick at least one clip.")
+                else:
+                    try:
+                        with st.spinner("Applying and rendering..."):
+                            apply_keep(project_dir, project, [k for i, k in enumerate(keep) if i not in drop])
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(str(exc))
+            st.markdown("**Repeated words inside a clip**" + (" (found automatically, untick any you want to keep)"
+                                                              if ranges else ""))
+            rdf = pd.DataFrame([{"Remove": True, **r} for r in ranges] or [],
+                               columns=["Remove", "From (s)", "To (s)", "Words"])
+            st.caption("You can also add your own rows: From and To are seconds in the player.")
+            ranges_df = st.data_editor(rdf, num_rows="dynamic", hide_index=True, use_container_width=True,
+                                       height=35 * (max(len(rdf), 1) + 2) + 3, key=f"ranges_{pid}_{kv}",
+                                       column_config={"Remove": st.column_config.CheckboxColumn(width="small", default=True),
+                                                      "From (s)": st.column_config.NumberColumn(format="%.2f", step=0.05),
+                                                      "To (s)": st.column_config.NumberColumn(format="%.2f", step=0.05),
+                                                      "Words": st.column_config.TextColumn(width="large")})
+            if st.button("Remove these parts"):
+                sel = []
+                for _, r in ranges_df.iterrows():
+                    if (r.get("Remove") is not False and pd.notna(r["From (s)"]) and pd.notna(r["To (s)"])
+                            and r["To (s)"] > r["From (s)"]):
+                        sel.append((float(r["From (s)"]), float(r["To (s)"])))
+                if not sel:
+                    st.warning("Add or tick at least one row with To greater than From.")
+                else:
+                    try:
+                        with st.spinner("Applying and rendering..."):
+                            apply_keep(project_dir, project, remove_output_ranges(keep, sel))
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(str(exc))
 
 
 def step_transcript(project_dir, project):
     pid = project["project_id"]
-    st.subheader("Transcribe")
     keep = ensure_keep(project_dir, project)
     if not keep:
         st.info(NO_PROJECT_MSG)
         return
-    if project.get("keep_is_full"):
-        st.caption(FULL_NOTE)
     stale = project.get("transcript") and project.get("transcript_keep_version") != project.get("keep_version")
     if stale:
         st.warning("You changed the cut after transcribing. The transcript below no longer matches the video. "
                    "Run the transcription again.")
     sources = ["Transcribe the video", "Use my script (.txt file or paste)"]
-    source = st.radio("Where should the caption words come from?", sources, horizontal=True,
-                      index=1 if project.get("text_source") == "script" else 0, key=f"tsrc_{pid}",
-                      help="With your script, the captions use your exact words. The app still listens to the "
-                           "audio, only to find when each word is spoken.")
+    src_col, prof_col = st.columns([3, 2])
+    source = src_col.radio("Where should the caption words come from?", sources, horizontal=True,
+                           index=1 if project.get("text_source") == "script" else 0, key=f"tsrc_{pid}",
+                           help="With your script, the captions use your exact words. The app still listens to the "
+                                "audio, only to find when each word is spoken.")
+    prof_names = list(PROFILES)
+    profile = prof_col.radio("Language", prof_names, horizontal=True, key=f"tprof_{pid}",
+                             index=prof_names.index(project.get("profile")) if project.get("profile") in PROFILES
+                             else prof_names.index("Hindi"),
+                             help="\n\n".join(f"**{k}**: {v['description']}" for k, v in PROFILES.items()))
+    # fixed: medium model on the GPU, language from the profile, no VAD (silence is already removed)
+    model_size, device_choice, language_choice, use_vad = "medium", "Auto (GPU if available)", "Profile default", False
+    custom_prompt = project.get("custom_prompt", "")
     use_script = source == sources[1]
     script_text = ""
     if use_script:
@@ -2426,24 +2438,6 @@ def step_transcript(project_dir, project):
                                         "using 'Words per caption'.")
         st.caption("Only include what is spoken in the video (in the same order). Notes or headings that are not "
                    "spoken will show up as lines marked ⚠ check.")
-    with st.expander("Timing settings (the app listens to the audio to time your script)" if use_script
-                     else "Transcription settings", expanded=not project.get("transcript") or bool(stale)):
-        a, b, c = st.columns(3)
-        profile = a.radio("Profile", list(PROFILES), horizontal=True,
-                          index=list(PROFILES).index(project.get("profile", "Hindi")), key=f"tprof_{pid}")
-        a.caption(PROFILES[profile]["description"])
-        model_size = b.selectbox("Whisper model", WHISPER_MODELS, index=1, key=f"tmodel_{pid}",
-                                 help="medium suits a 4 GB GPU. large-v3-turbo is a good step up and still fits. "
-                                      "large-v3 is the most accurate but may run out of memory.")
-        device_choice = b.selectbox("Processing device", ["Auto (GPU if available)", "CPU", "NVIDIA GPU"],
-                                    key=f"tdev_{pid}")
-        language_choice = c.selectbox("Language", list(LANGUAGE_CHOICES), key=f"tlang_{pid}",
-                                      help="Kokni defaults to Marathi. Use the quick test to compare Marathi and "
-                                           "Hindi on the first 25 seconds. Avoid Auto-detect: it jumps between languages.")
-        use_vad = c.checkbox("Skip non-speech (VAD)", value=False, key=f"tvad_{pid}",
-                             help="Not needed: silence is already removed.")
-        custom_prompt = st.text_area("Custom vocabulary / names (optional)", value=project.get("custom_prompt", ""),
-                                     height=80, key=f"tprompt_{pid}")
     bt1, bt2 = st.columns(2)
     if use_script and bt1.button("Make captions from my script", type="primary"):
         if not script_text.strip():
@@ -2500,15 +2494,12 @@ def step_transcript(project_dir, project):
             st.error(str(exc))
     tt = st.session_state.get(f"ttest_{pid}")
     if tt:
-        st.caption(f"Quick test result (language {tt['lang']}, {tt['device']}). Change the language or model above "
-                   "and test again until this looks right, then transcribe the whole video.")
+        st.caption(f"Quick test result (language {tt['lang']}). If it looks right, transcribe the whole video.")
         st.code("\n".join(tt["lines"]) or "(nothing recognised)", language="text")
     segs = project.get("transcript")
     if not segs:
         return
     info = project.get("transcript_info") or {}
-    st.caption(f"Model: {info.get('model')} · Device: {info.get('device_used')} ({info.get('compute_type')}) · "
-               f"Language: {info.get('detected_language')} ({info.get('language_probability')})")
     if info.get("fallback_reason"):
         st.warning("GPU was skipped: " + info["fallback_reason"])
     sc = info.get("script")
@@ -2527,7 +2518,7 @@ def step_transcript(project_dir, project):
                        "and fix the times, or remove lines that are not spoken.")
     elif low_n:
         st.warning(f"{low_n} line(s) look unreliable (marked in the Check column). Listen to them and correct the "
-                   "text, or run the quick test again with another language or model.")
+                   "text, or pick another language (Kokni / Hindi / English) and transcribe again.")
     _, total = _offsets(keep)
     if segs and total - segs[-1]["end"] > 3:
         st.warning(f"The transcript ends {total - segs[-1]['end']:.1f}s before the video does.")
@@ -2626,9 +2617,9 @@ def font_picker(label, current, key):
 
 def translation_panel(project_dir, project):
     pid = project["project_id"]
-    st.subheader("English subtitles (Kokni and Hindi)")
-    if not project.get("transcript"):
+    if not project.get("transcript") or project.get("profile") == "English":
         return
+    st.markdown("**English subtitles**")
     use_en = st.checkbox("Use English subtitles instead of the original", value=project.get("caption_source") == "english",
                          key=f"use_en_{pid}")
     new_src = "english" if use_en else "original"
@@ -2688,15 +2679,12 @@ def translation_panel(project_dir, project):
 
 def step_captions(project_dir, project):
     pid = project["project_id"]
-    st.subheader("Captions")
     setup = render_setup(project_dir, project)
     if not setup:
         return None
     keep, plan, zfx, zfy = setup
     if project.get("transcript") and project.get("transcript_keep_version") != project.get("keep_version"):
         st.warning("The cut changed after the transcript was made. Transcribe again so captions line up.")
-    if not caption_segments(project):
-        st.info("No transcript yet, so there are no captions. Transcribe first.")
     sv = {**DEFAULT_STYLE, **(project.get("style") or {})}
     with st.expander("Text", expanded=True):
         show_subs = st.checkbox("Burn subtitles into the export", value=sv["show"], key=f"m3_show_{pid}")
@@ -2753,8 +2741,6 @@ TITLE_DEFAULT = dict(on=True, text="", start=0.0, dur=3.0, font="Arial", ver=0, 
 
 def step_title(project_dir, project):
     pid = project["project_id"]
-    st.caption("Optional. The title appears at the start and stays for the whole video. "
-               "It uses the aspect ratio and framing chosen in the captions preview above.")
     setup = render_setup(project_dir, project)
     if not setup:
         return None
@@ -2814,16 +2800,19 @@ def step_title(project_dir, project):
 def import_panel(idx, expanded):
     with st.expander("Import a new video for this section", expanded=expanded):
         st.caption("Videos up to 1 GB. Nothing leaves this computer. This creates a new project; "
-                   "you can switch projects in the sidebar.")
+                   "you can switch projects in 📁 Project and settings at the top.")
         uploaded = st.file_uploader("Choose a video file", type=VIDEO_TYPES, key=f"imp_file_{idx}")
         path_text = st.text_input("Or paste the full path of a video on this computer (faster for very large files)",
                                   placeholder=r"C:\Users\you\Videos\raw.mov", key=f"imp_path_{idx}")
+        pname = st.text_input("Project name", key=f"imp_name_{idx}", placeholder="e.g. Diwali reel",
+                              help="Used for the project folder and the names of the videos you download. "
+                                   "Blank = the video's file name.")
         have = uploaded is not None or bool(path_text.strip())
         if st.button("Import video", type="primary", disabled=not have, key=f"imp_go_{idx}"):
             ok = False
             try:
                 with st.spinner("Saving the video..."):
-                    project_dir, project = new_project(uploaded, path_text)
+                    project_dir, project = new_project(uploaded, path_text, pname)
                 with st.spinner("Reading audio and building the preview copy. Large files take a few minutes..."):
                     prepare_project(project_dir, project)
                 ok = True
@@ -2834,14 +2823,13 @@ def import_panel(idx, expanded):
                 goto(STEPS[idx])
 
 
-def reframe_panel(project_dir, project, idx, size_px, fit_val, style, still=True):
+def reframe_panel(project_dir, project, idx, size_px, fit_val, style, still=True,
+                  label="Zoom in and reposition the video (optional)"):
     """Optional manual zoom and reposition, saved for the whole project and used by every export.
     Captions and title are not zoomed."""
     pid = project["project_id"]
     saved = {"on": False, "zoom": 100, "x": 0, "y": 0, **(project.get("reframe") or {})}
-    with st.expander("Zoom in and reposition the video (optional)", expanded=bool(saved["on"]) and not still):
-        st.caption("Zooms into the whole video and lets you move the picture. Captions and the title stay "
-                   "where you placed them and are not zoomed.")
+    with st.expander(label, expanded=bool(saved["on"]) and not still):
         on = st.checkbox("Zoom in / reframe the video", value=saved["on"], key=f"rf_on_{pid}_{idx}")
         a, b, c = st.columns(3)
         zoom = a.slider("Zoom (%)", 100, 250, int(saved["zoom"]), 5, key=f"rf_z_{pid}_{idx}", disabled=not on)
@@ -2872,9 +2860,15 @@ def reframe_panel(project_dir, project, idx, size_px, fit_val, style, still=True
 
 
 def section_footer(project_dir, project, idx, next_label):
+    with st.expander("Finish this section: export or continue", expanded=False):
+        _section_footer(project_dir, project, idx, next_label)
+
+
+TEMPLATE_STEPS = ("capturedbytahaa", "poorvayy", "aarav", "vlogs")
+
+
+def _section_footer(project_dir, project, idx, next_label):
     pid = project["project_id"]
-    st.divider()
-    st.subheader("Finish this section")
     keep = ensure_keep(project_dir, project)
     if not keep:
         st.info(NO_PROJECT_MSG)
@@ -2905,7 +2899,17 @@ def section_footer(project_dir, project, idx, next_label):
             st.session_state[f"sf_out_{pid}"] = (str(out), elog)
         except Exception as exc:
             st.error(str(exc))
-    if idx + 1 < len(STEPS):
+    templates = [x for x in STEPS if x.split(" · ", 1)[-1] in TEMPLATE_STEPS]
+    if idx == SUBS_IDX and templates:
+        def _go_template():
+            pick = st.session_state.get(f"sf_tpl_{pid}")
+            if pick:
+                st.session_state["_goto"] = pick
+                st.session_state[f"sf_tpl_{pid}"] = None
+        c2.selectbox("Continue to", templates, index=None, placeholder="Pick a template",
+                     key=f"sf_tpl_{pid}", on_change=_go_template,
+                     format_func=lambda x: x.split(" · ", 1)[-1])
+    elif idx + 1 < len(STEPS):
         c2.button(next_label, key=f"sf_next_{pid}_{idx}",
                   on_click=lambda: st.session_state.update(_goto=STEPS[idx + 1]))
     res = st.session_state.get(f"sf_out_{pid}")
@@ -2914,36 +2918,33 @@ def section_footer(project_dir, project, idx, next_label):
         ev.video(res[0])
         ed_.success(f"Exported: {Path(res[0]).name}")
         ed_.caption(f"Saved in: {Path(res[0]).parent}")
-        ed_.download_button("Download export", Path(res[0]).read_bytes(), file_name=Path(res[0]).name,
+        ed_.download_button("Download export", Path(res[0]).read_bytes(),
+                            file_name=download_name(project, Path(res[0]).name),
                             key=f"sf_dl_{pid}_{idx}")
         with st.expander("Export log (for troubleshooting)"):
             st.code(res[1], language="text")
 
 
 def step_subtitles(project_dir, project):
-    st.header("A. Transcribe")
-    step_transcript(project_dir, project)
-    st.divider()
+    with st.expander("A. Transcribe", expanded=True):
+        step_transcript(project_dir, project)
     keep = ensure_keep(project_dir, project)
     if not keep:
         return
     left, right = st.columns([3, 2])
     with left:
-        st.header("B. Video zoom and position")
         size_now, fit_now = shared_format(project)
         reframe_panel(project_dir, project, SUBS_IDX, size_now, fit_now,
-                      {**DEFAULT_STYLE, **(project.get("style") or {})}, still=False)
-        st.divider()
-        st.header("C. Captions style and English")
-        cap_style = step_captions(project_dir, project)
-        st.divider()
-        st.header("D. Title")
-        title_res = step_title(project_dir, project)
+                      {**DEFAULT_STYLE, **(project.get("style") or {})}, still=False,
+                      label="B. Video zoom and position")
+        with st.expander("C. Captions style and English", expanded=True):
+            cap_style = step_captions(project_dir, project)
+        with st.expander("D. Title", expanded=True):
+            title_res = step_title(project_dir, project)
     with right:
         st.markdown('<div class="sticky-preview"></div>', unsafe_allow_html=True)
-        st.markdown("**Preview** - watch the video while you change captions and title.")
+        st.markdown("**Preview**")
         size_px, fit = format_choice(project_dir, project, "m3")
-        st.caption("This aspect ratio is used for the preview and every export.")
         try:
             base_clip = render_title_base(project_dir, project, keep, 1e9)
             item, ms = title_res if title_res else (None, None)
@@ -2953,9 +2954,7 @@ def step_subtitles(project_dir, project):
                 caps = {"cues": make_cues(caption_segments(project), style["max_words"]), "style": style}
             rf = reframe_values(project)
             components.html(title_player_html(base_clip, size_px, fit, item, ms, None, caps=caps, reframe=rf),
-                            height=int(340 * size_px[1] / size_px[0]) + (56 if rf else 20))
-            if not item:
-                st.caption("No title yet. Type the title text to see it here.")
+                            height=title_player_size(size_px)[1] + (56 if rf else 20))
         except Exception as exc:
             st.error(f"Preview could not be prepared: {exc}")
 
@@ -2963,11 +2962,13 @@ def step_subtitles(project_dir, project):
 SECTIONS = [(step_draft, "Continue: remove repeats →"), (step_review, "Continue: subtitles and title →"),
             (step_subtitles, "")]
 if talking1_preset:  # Talking1 add-on
-    SECTIONS[2] = (step_subtitles, "Continue: Talking1 style →")
+    SECTIONS[2] = (step_subtitles, "Continue: capturedbytahaa →")
     SECTIONS.append((lambda pdir_, pdata_: talking1_preset.step(pdir_, pdata_, globals()), None))
 if talking1_preset and template2_preset:  # Template 2 add-on
     SECTIONS.append((lambda pdir_, pdata_: template2_preset.step(pdir_, pdata_, globals()), None))
-if talking1_preset and template2_preset and template3_preset:  # Template 3 add-on
+if talking1_preset and talking3_preset:  # Talking3 add-on
+    SECTIONS.append((lambda pdir_, pdata_: talking3_preset.step(pdir_, pdata_, globals()), None))
+if talking1_preset and template2_preset and template3_preset:  # Template 3 add-on (after Talking3, as in STEPS)
     SECTIONS.append((lambda pdir_, pdata_: template3_preset.step(pdir_, pdata_, globals()), None))
 if talking1_preset and visualhook_preset:  # Visual hook add-on
     SECTIONS.append((lambda pdir_, pdata_: visualhook_preset.step(pdir_, pdata_, globals()), None))
@@ -2975,20 +2976,27 @@ if talking1_preset and visualhook_preset and outro_preset:  # Outro add-on
     SECTIONS.append((lambda pdir_, pdata_: outro_preset.step(pdir_, pdata_, globals()), None))
 if clean_audio_preset:  # Clean-audio add-on: first step, with its own export / continue buttons
     SECTIONS.insert(0, (lambda pdir_, pdata_: clean_audio_preset.step(pdir_, pdata_, globals()), None))
+MERGE_IDX = -1
+if merge_preset:  # Merge add-on: works without a project (it makes one)
+    SECTIONS.insert(0, (None, None))
+    MERGE_IDX = 0
 
 
 # ================================================================ main script
 projects = list_projects()
 label_to_dir = {}
 for folder, d in projects:
-    label = (f"{d.get('created_at', '')[:16].replace('T', ' ')} · {d.get('original_filename', '')[:34]} · "
-             f"{folder.name[-6:]}")
+    when = d.get("created_at", "")[:16].replace("T", " ")
+    label = (f"{d['name']} · {when}" if d.get("name")
+             else f"{when} · {d.get('original_filename', '')[:34]} · {folder.name[-6:]}")
+    while label in label_to_dir:  # two projects with the same name and minute
+        label += " ·"
     label_to_dir[label] = (folder, d)
 
 if "_select_pid" in st.session_state:
     wanted = st.session_state.pop("_select_pid")
     for lbl, (folder, _d) in label_to_dir.items():
-        if folder.name == wanted:
+        if _d.get("project_id") == wanted or folder.name == wanted:
             st.session_state["project_select"] = lbl
 if "_goto" in st.session_state:
     st.session_state["step"] = st.session_state.pop("_goto")
@@ -2997,10 +3005,29 @@ gpu_ok, gpu_msg = cuda_status()
 current = None
 with st.expander("📁 Project and settings", expanded=False):
     (st.success if gpu_ok else st.warning)(("🟢 " if gpu_ok else "🟠 ") + gpu_msg)
-    st.caption("RTX 2050 (4 GB): use the medium model. large-v3 may run out of memory.")
     if label_to_dir:
         chosen = st.selectbox("Project", list(label_to_dir), key="project_select")
         current = label_to_dir[chosen]
+        cur_dir, cur = current
+        rn1, rn2 = st.columns([3, 1])
+        new_name = rn1.text_input("Project name", value=cur.get("name") or cur_dir.name,
+                                  key=f"proj_name_{cur.get('project_id', cur_dir.name)}",
+                                  help="Renames the project and its folder. Downloads are named after it.")
+        rn2.markdown("<div style='height:1.75rem'></div>", unsafe_allow_html=True)
+        if rn2.button("Rename", key="proj_rename", use_container_width=True,
+                      disabled=not new_name.strip() or new_name.strip() == (cur.get("name") or cur_dir.name)):
+            try:
+                target = unique_folder(new_name, current=cur_dir)
+                if target.resolve() != cur_dir.resolve():
+                    cur_dir.rename(target)
+                cur["name"] = new_name.strip()
+                save_project(target, cur)
+                st.session_state["_select_pid"] = cur.get("project_id") or target.name
+                st.rerun()
+            except OSError as exc:
+                st.error(f"Could not rename the folder ({exc}). Close any program using a file in it "
+                         "(a video player or File Explorer window) and try again.")
+        st.caption(f"Folder: {cur_dir}")
         with st.expander("Delete this project"):
             confirm = st.checkbox("Yes, permanently delete this project folder", key="del_confirm")
             if st.button("Delete project", disabled=not confirm):
@@ -3016,6 +3043,11 @@ st.title("🎬 Reel Studio AI")
 step = st.radio("Workflow", STEPS, horizontal=True, key="step", label_visibility="collapsed")
 
 idx = STEPS.index(step)
+if "merge_done" in st.session_state:
+    st.success(st.session_state.pop("merge_done"))
+if idx == MERGE_IDX:
+    merge_preset.step(globals(), idx)
+    st.stop()
 import_panel(idx, expanded=current is None)
 if current is None:
     st.info("Import a video above to start this section.")

@@ -176,9 +176,6 @@ def undo_clean(project_dir, project, A):
 # ------------------------------------------------------------------ the step UI
 def step(project_dir, project, A):
     pid = project["project_id"]
-    st.subheader("Clean the audio (remove background noise)")
-    st.caption("Removes fan, room and street noise from your voice. Clean the audio once here; every next step "
-               "and every export then uses the cleaned audio. The picture is not changed.")
     if "proxy_file" not in project:
         st.info(A["NO_PROJECT_MSG"])
         return
@@ -205,80 +202,83 @@ def step(project_dir, project, A):
     atten = STRENGTHS[strength]
 
     # ---- 1. preview
-    st.markdown("#### 1 · Preview 20 seconds (before vs after)")
-    dur = float(project["video_info"].get("duration_seconds") or 0)
-    max_start = max(0, int(dur - PREVIEW_LEN))
-    start = st.slider("Preview starts at (seconds)", 0, max_start, min(max_start, 0), 1, key=f"ca_st_{pid}",
-                      disabled=max_start == 0) if max_start > 0 else 0
-    if st.button("Make preview", key=f"ca_prev_{pid}"):
-        try:
-            with st.spinner("Cleaning 20 seconds..."):
-                outs = make_preview(project_dir, project, A, float(start), atten)
-            st.session_state[f"ca_prev_{pid}_out"] = ([str(o) for o in outs], strength, start)
-        except Exception as exc:
-            st.error(str(exc))
-    prev = st.session_state.get(f"ca_prev_{pid}_out")
-    if prev and all(Path(p).exists() for p in prev[0]):
-        b, a, _sp = st.columns([1, 1, 1])
-        b.caption("Before (original audio)")
-        b.video(Path(prev[0][0]).read_bytes())
-        a.caption(f"After ({prev[1]})")
-        a.video(Path(prev[0][1]).read_bytes())
-        st.caption("Both are set to the same loudness so you can compare fairly. Headphones help.")
+    with st.expander("1 · Preview 20 seconds (before vs after)", expanded=True):
+        dur = float(project["video_info"].get("duration_seconds") or 0)
+        max_start = max(0, int(dur - PREVIEW_LEN))
+        start = st.slider("Preview starts at (seconds)", 0, max_start, min(max_start, 0), 1, key=f"ca_st_{pid}",
+                          disabled=max_start == 0) if max_start > 0 else 0
+        if st.button("Make preview", key=f"ca_prev_{pid}"):
+            try:
+                with st.spinner("Cleaning 20 seconds..."):
+                    outs = make_preview(project_dir, project, A, float(start), atten)
+                st.session_state[f"ca_prev_{pid}_out"] = ([str(o) for o in outs], strength, start)
+            except Exception as exc:
+                st.error(str(exc))
+        prev = st.session_state.get(f"ca_prev_{pid}_out")
+        if prev and all(Path(p).exists() for p in prev[0]):
+            b, a, _sp = st.columns([1, 1, 1])
+            b.caption("Before (original audio)")
+            b.video(Path(prev[0][0]).read_bytes())
+            a.caption(f"After ({prev[1]})")
+            a.video(Path(prev[0][1]).read_bytes())
+            st.caption("Both are set to the same loudness so you can compare fairly. Headphones help.")
 
     # ---- 2. clean the whole video
-    st.markdown("#### 2 · Clean the whole video")
-    if cfg and cfg.get("strength") == strength:
-        label = "Clean the whole video again"
-    elif cfg:
-        label = f"Clean again with {strength.split(' (')[0]} strength"
-    else:
-        label = "Clean the whole video"
-    c1, c2 = st.columns(2)
-    if c1.button(label, type="primary" if not cfg else "secondary", key=f"ca_go_{pid}"):
-        try:
-            with st.spinner("Removing background noise from the whole video..."):
-                apply_clean(project_dir, project, A, strength)
-            st.rerun()
-        except Exception as exc:
-            st.error(str(exc))
-    if cfg and c2.button("Go back to the original audio", key=f"ca_undo_{pid}"):
-        try:
-            with st.spinner("Restoring the original audio..."):
-                undo_clean(project_dir, project, A)
-            st.rerun()
-        except Exception as exc:
-            st.error(str(exc))
+    with st.expander("2 · Clean the whole video", expanded=True):
+        if cfg and cfg.get("strength") == strength:
+            label = "Clean the whole video again"
+        elif cfg:
+            label = f"Clean again with {strength.split(' (')[0]} strength"
+        else:
+            label = "Clean the whole video"
+        c1, c2 = st.columns(2)
+        if c1.button(label, type="primary" if not cfg else "secondary", key=f"ca_go_{pid}"):
+            try:
+                with st.spinner("Removing background noise from the whole video..."):
+                    apply_clean(project_dir, project, A, strength)
+                st.rerun()
+            except Exception as exc:
+                st.error(str(exc))
+        if cfg and c2.button("Go back to the original audio", key=f"ca_undo_{pid}"):
+            try:
+                with st.spinner("Restoring the original audio..."):
+                    undo_clean(project_dir, project, A)
+                st.rerun()
+            except Exception as exc:
+                st.error(str(exc))
 
-    steps = A["STEPS"]
-    nxt = steps[1] if len(steps) > 1 else None
-    if not cfg:
-        if nxt:
-            st.button("Skip: keep the original audio and continue →", key=f"ca_skip_{pid}",
-                      on_click=lambda: st.session_state.update(_goto=nxt))
-        return
+        steps = A["STEPS"]
+        # the step after this one (Merge clips may come first, so it is not simply steps[1])
+        me = next((i for i, x in enumerate(steps) if "clean audio" in x.lower()), 0)
+        nxt = steps[me + 1] if me + 1 < len(steps) else None
+        if not cfg:
+            if nxt:
+                st.button("Skip: keep the original audio and continue →", key=f"ca_skip_{pid}",
+                          on_click=lambda: st.session_state.update(_goto=nxt))
+            return
 
     # ---- 3. watch, then export or continue
-    st.markdown("#### 3 · Watch the cleaned video")
-    vc, _ = st.columns([1, 2])
-    vc.video(str(project_dir / project["proxy_file"]))
-    st.caption("This is a small preview copy. The export below is full quality.")
+    with st.expander("3 · Watch the cleaned video", expanded=True):
+        vc, _ = st.columns([1, 2])
+        vc.video(str(project_dir / project["proxy_file"]))
+        st.caption("This is a small preview copy. The export below is full quality.")
 
-    st.markdown("#### 4 · Export now, or continue editing")
-    clean = project_dir / CLEAN_VIDEO
-    e1, e2 = st.columns(2)
-    with e1:
-        st.markdown("**Export the cleaned video now**")
-        st.caption("Full length, original picture quality, only the audio cleaned. Use this if you don't need "
-                   "the other steps.")
-        stem = Path(project.get("original_filename") or "video").stem
-        if clean.exists():
-            st.download_button("Download cleaned video", clean.read_bytes(), file_name=f"{stem}_clean.mp4",
-                               mime="video/mp4", type="primary", key=f"ca_save_{pid}")
-            st.caption(f"Also saved in: {clean}")
-    with e2:
-        st.markdown("**Continue editing**")
-        st.caption("Remove pauses, repeats, add subtitles and templates. All of them use the cleaned audio.")
-        if nxt:
-            st.button(f"Continue: {nxt.split(' · ', 1)[-1].lower()} →", key=f"ca_next_{pid}",
-                      on_click=lambda: st.session_state.update(_goto=nxt))
+    with st.expander("4 · Export now, or continue editing", expanded=True):
+        clean = project_dir / CLEAN_VIDEO
+        e1, e2 = st.columns(2)
+        with e1:
+            st.markdown("**Export the cleaned video now**")
+            st.caption("Full length, original picture quality, only the audio cleaned. Use this if you don't need "
+                       "the other steps.")
+            stem = Path(project.get("original_filename") or "video").stem
+            if clean.exists():
+                st.download_button("Download cleaned video", clean.read_bytes(), file_name=(f"{A['folder_name'](project['name'])} - clean audio.mp4"
+                                          if project.get("name") else f"{stem}_clean.mp4"),
+                                   mime="video/mp4", type="primary", key=f"ca_save_{pid}")
+                st.caption(f"Also saved in: {clean}")
+        with e2:
+            st.markdown("**Continue editing**")
+            st.caption("Remove pauses, repeats, add subtitles and templates. All of them use the cleaned audio.")
+            if nxt:
+                st.button(f"Continue: {nxt.split(' · ', 1)[-1].lower()} →", key=f"ca_next_{pid}",
+                          on_click=lambda: st.session_state.update(_goto=nxt))

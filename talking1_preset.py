@@ -29,7 +29,7 @@ COMPOSITION = "Talking1"
 SOURCE_NAME = "talking1_source.mp4"
 COLOURS = ["white", "red", "cream"]
 FORMATS = {"1:1 · Square": "1:1", "9:16 · Reels": "9:16", "Same as the video": "source"}
-DEFAULTS = dict(format="1:1", push_to=1.55, eye_line=0.33, sub_line=0.86, end_cta="follow karo",
+DEFAULTS = dict(format="1:1", push_to=1.55, eye_line=0.33, sub_line=0.86, end_cta="",
                 romanize=True, min_shot=1.0, push_rate=0.12, pop_on=True,
                 pop_volume=0.5)
 # Zoom speed limit (zoom added per second): short shots zoom in less instead of rushing to the full zoom.
@@ -462,6 +462,43 @@ def merge_short(cuts, min_shot):
 
 
 # ------------------------------------------------------------------ captions and punch words
+def full_subs_control(pid, prefix, s, save, help_text):
+    """'Full subtitles at the bottom' (on unless switched off). Returns the setting."""
+    on = st.checkbox("Full subtitles at the bottom", value=bool(s.get("full_subs", True)), key=f"{prefix}_fsubs_{pid}",
+                     help=help_text)
+    if on != bool(s.get("full_subs", True)):
+        save(full_subs=on)
+        st.rerun()
+    return on
+
+
+def full_sub_lines(project, A, use_roman, max_words=7):
+    """Full subtitles from the corrected transcript: each line whole (split evenly when longer than
+    max_words), shown until the next one or 0.6 s after its last word."""
+    words = spoken_words(project, A, use_roman)
+    lines, cur = [], []
+    for w in words:
+        if cur and w["line"] != cur[-1]["line"]:
+            lines.append(cur)
+            cur = []
+        cur.append(w)
+    if cur:
+        lines.append(cur)
+    out = []
+    for ln in lines:
+        n = -(-len(ln) // max_words)
+        per = len(ln) / n
+        for k in range(n):
+            ws = ln[round(k * per):round((k + 1) * per)]
+            if ws:
+                out.append({"start": round(ws[0]["start"], 3), "end": round(ws[-1]["end"], 3),
+                            "text": " ".join(w["text"] for w in ws)})
+    for k, c in enumerate(out):
+        nxt = out[k + 1]["start"] if k + 1 < len(out) else c["end"] + 0.6
+        c["end"] = round(max(c["start"] + 0.3, min(nxt, c["end"] + 0.6)), 3)
+    return out
+
+
 def subtitles(project, A, use_roman):
     cues = A["make_cues"](A["caption_segments"](project), 4)
     return [{"start": round(c["start"], 3), "end": round(c["end"], 3),
@@ -541,6 +578,7 @@ def build_props(project_dir, project, A, src):
     punch.sort(key=lambda x: x["start"])
     bw = [[float(b["Start"]), float(b["End"])] for b in s.get("bw") or [] if float(b["End"]) > float(b["Start"])]
     props = {"src": src, "subs": subtitles(project, A, s["romanize"]), "punch": punch,
+             "subsAlways": bool(s.get("full_subs", True)),
              "cuts": merge_short(s.get("cuts") or [], s["min_shot"]), "bw": bw, "format": s["format"],
              "zoomMode": "push", "pushTo": float(s["push_to"]), "pushRate": float(s["push_rate"]), "pushHolds": [], "eyeLine": float(s["eye_line"]),
              "subLine": float(s["sub_line"]), "endCta": s["end_cta"],
@@ -665,8 +703,8 @@ def apply_pop_col(words, groups, items, old_lines, new_lines, is_pop):
 # A template page can carry its settings forward instead of rendering. The finishing pages (Visual hook, and
 # later ones) then render the Remotion "Finish" composition: the template drawn live + their touches, in ONE
 # render. Saved as project["carry"] = {"template": "talking1" | "template2" | "template3", "at": time}.
-CARRY_TEMPLATES = {"talking1": ("Talking1", "Talking1"), "template2": ("Template2", "Template 2"),
-                   "template3": ("Template3", "Template 3")}
+CARRY_TEMPLATES = {"talking1": ("Talking1", "capturedbytahaa"), "template2": ("Template2", "poorvayy"),
+                   "template3": ("Template3", "vlogs"), "talking3": ("Talking3", "aarav")}
 
 
 def carry_button(project_dir, project, A, key, col):
@@ -787,8 +825,9 @@ import { Poorvay } from "__SRC__/Poorvay";
 import { PunchWordEdit } from "__SRC__/PunchWordEdit";
 import { VisualHook } from "__SRC__/VisualHook";
 import { Finish } from "__SRC__/Finish";
+import { Talking3 } from "__SRC__/Talking3";
 
-const COMPS: Record<string, React.FC<any>> = { Template2: Poorvay, Template3: Poorvay, Talking1: PunchWordEdit, VisualHook, Finish };
+const COMPS: Record<string, React.FC<any>> = { Template2: Poorvay, Template3: Poorvay, Talking1: PunchWordEdit, Talking3, VisualHook, Finish };
 type Opts = { comp: string; props: any; frames: number; w: number; h: number; seek?: number; seekId?: number };
 
 const Live: React.FC<{ o: Opts }> = ({ o }) => {
@@ -802,7 +841,8 @@ const Live: React.FC<{ o: Opts }> = ({ o }) => {
   return (
     <Player ref={ref} component={COMPS[o.comp]} inputProps={o.props} durationInFrames={Math.max(1, o.frames)}
       fps={30} compositionWidth={o.w} compositionHeight={o.h} controls clickToPlay spaceKeyToPlayOrPause
-      style={{ width: "100%", borderRadius: 8, overflow: "hidden", background: "#000" }} acknowledgeRemotionLicense />
+      style={{ width: "100%", maxWidth: `calc(50vh * ${o.w / Math.max(1, o.h)})`, margin: "0 auto", display: "block",
+        borderRadius: 8, overflow: "hidden", background: "#000" }} acknowledgeRemotionLicense />
   );
 };
 
@@ -1148,9 +1188,6 @@ def _t1_grid(pid, rev, words, rows, owner, bw_owner, punch, bw, pal, store):
 # ------------------------------------------------------------------ the step (UI)
 def step(project_dir, project, A):
     pid = project["project_id"]
-    st.subheader("Talking1 style")
-    st.caption("Big punch words at eye level, small lowercase subtitles, warm grade with black & white moments, "
-               "a push-in zoom on every shot and an end card.")
 
     def save(**ch):
         save_settings(project_dir, project, A, **ch)
@@ -1161,258 +1198,231 @@ def step(project_dir, project, A):
                         and abs(lk["push_to"] - float(s["push_to"])) < 1e-6), "Custom"))
         s = settings(project)
     # ---- 1. look
-    st.markdown("#### 1 · Look")
-    look_picker(pid, "t1", T1_LOOKS, s, save,
-                help_text="Colours for punch words, subtitles and the end card, plus how strong the zoom is. "
-                          "Fine-tune them in More settings.")
-    s = settings(project)
-    pal = s.get("palette") or T1_PALETTES[DEFAULT_T1_PALETTE]
-    st.markdown(swatch_html([pal["punch"], pal["red"], pal["cream"], pal["subs"], pal["endBg"]],
-                            ["Main", "Colour 2", "Colour 3", "Subtitles", "End card"])
-                + f"<div style='font-size:13px;opacity:.8;margin:-4px 0 6px'>Zoom: up to {float(s['push_to']):.2f}×, "
-                  f"{next((k for k, v in ZOOM_SPEEDS.items() if abs(v - float(s['push_rate'])) < 1e-6), 'custom').split(' (')[0].lower()} "
-                  f"speed (change in More settings)</div>",
-                unsafe_allow_html=True)
-    fmt_labels = list(FORMATS)
-    cur_fmt = next((k for k, v in FORMATS.items() if v == s["format"]), fmt_labels[0])
-    fmt = FORMATS[st.radio("Output", fmt_labels, index=fmt_labels.index(cur_fmt), horizontal=True, key=f"t1_fmt_{pid}")]
-    if fmt != s["format"]:
-        save(format=fmt)
+    with st.expander("1 · Look", expanded=True):
+        look_picker(pid, "t1", T1_LOOKS, s, save,
+                    help_text="Colours for punch words, subtitles and the end card, plus how strong the zoom is. "
+                              "Fine-tune them in More settings.")
         s = settings(project)
-
-    problem = remotion_problem()
-    if problem:
-        st.error(problem)
-        return
-    keep = A["ensure_keep"](project_dir, project)
-    if not keep:
-        st.info(A["NO_PROJECT_MSG"])
-        return
-    if not project.get("transcript"):
-        st.info("First transcribe the video in step 4 (A. Transcribe) and correct the words there. "
-                "The words here come from that transcript.")
-        return
-    if project.get("transcript_keep_version") != project.get("keep_version"):
-        st.warning("You changed the cut after transcribing. Transcribe again in step 4 before using this style.")
-        return
-    _, total = A["_offsets"](keep)
-    try:
-        with st.spinner("Preparing the cut video..."):
-            src = source_video(project_dir, project, A)
-    except Exception as exc:
-        st.error(str(exc))
-        return
-    silence_cuts = keep_boundaries(project, A)
-    if "candidates" not in s or s.get("candidates_key") != project.get("keep_version"):
-        with st.spinner("Looking for jump cuts..."):
-            cands = detect_cuts(project_dir / src, A)
-        save(candidates=cands, candidates_key=project.get("keep_version"),
-             cuts=merge_short(silence_cuts + [c["t"] for c in cands if c["likely"]], 0.3))
-        s = settings(project)
-
-    # ---- 2. words
-    st.markdown("#### 2 · Words")
-    use_roman = s["romanize"]
-    words = spoken_words(project, A, use_roman)
-    if "punch" not in s:  # starts as plain subtitles: you pick the punch words (or ask for a suggestion)
-        save(punch=[], bw=[])
-        s = settings(project)
-    punch, bw = s.get("punch") or [], s.get("bw") or []
-    rows, owner, bw_owner = t1_plan_rows(words, punch, bw)
-    rev_key = f"t1_grid_rev_{pid}"
-    rev = st.session_state.get(rev_key, 0)
-
-    def store(new_punch, new_bw, note=None, grid=None):
-        changed = (new_punch, new_bw) != (punch, bw)
-        if changed:
-            save(punch=new_punch, bw=new_bw)
-        if grid is None or not grid_keep(f"t1_applied_{pid}", grid, changed):
-            st.session_state[rev_key] = rev + 1
-        if note:
-            st.session_state[f"t1_note_{pid}"] = note
-        st.rerun()
-
-    c1, c2, c3 = st.columns([4, 1, 1])
-    c1.caption("Every spoken word shows in the small subtitles unless it's a punch word (big, at eye level). "
-               "In the grid, type a line's **Punch words**, or **drag across the timeline** to select words. "
-               "Changes are saved straight away and show in the live preview.")
-    if c2.button("✨ Suggest for me", key=f"t1_sugg_{pid}", use_container_width=True,
-                 help="Replace the punch words and B&W moments with a suggestion."):
-        p0 = suggest_punch(project, A, use_roman)
-        store(p0, suggest_bw(project, A, p0), "New suggestion made.")
-    if c3.button("⌫ All subtitles", key=f"t1_clear_{pid}", use_container_width=True,
-                 help="Remove every punch word and B&W moment: all lines back to plain subtitles."):
-        store([], [], "All lines are plain subtitles now.")
-    note = st.session_state.pop(f"t1_note_{pid}", None)
-    if note:
-        st.toast(note.lstrip("⚠ "), icon="⚠️" if note.startswith("⚠") else "✅")
-    view = timeline_view(pid, "t1", total)
-    bars = ([{"start": float(p["Start"]), "end": float(p["End"]), "row": "Punch", "kind": "Punch word",
-              "label": str(p.get("Text") or "")} for p in punch]
-            + [{"start": float(b["Start"]), "end": float(b["End"]), "row": "B&W", "kind": "B&W", "label": "B&W"}
-               for b in bw])
-    sel = plan_timeline(words, [r["Show as"] for r in rows], bars, T1_SHOW + ["B&W"], T1_KIND_COLOURS,
-                        ["Punch", "B&W"], view, key=f"t1_tl_{pid}_{rev}", height=160)
-    idx = selected_words(words, sel) if sel else []
-    if idx:
-        act = st.container()
-        said = " ".join(words[i]["text"] for i in idx)
-        act.info(f"Selected **{words[idx[0]]['start']:.2f} – {words[idx[-1]]['end']:.2f} s**: “{said}”")
-        act.caption("Make these words:")
-        bc = act.columns(4)
-        for n, (label, change) in enumerate((("Punch word", {"Show as": "Punch word"}),
-                                             ("Subtitle", {"Show as": "Subtitle"}),
-                                             ("B&W on", {"B&W": True}), ("B&W off", {"B&W": False}))):
-            if bc[n].button(label, key=f"t1_make_{n}_{pid}_{rev}", use_container_width=True):
-                new_rows = [dict(r) for r in rows]
-                new_owner, new_bw_owner = list(owner), list(bw_owner)
-                for i in idx:
-                    new_rows[i].update(change)
-                    if "Show as" in change:
-                        new_rows[i]["Text on screen"] = ""
-                        new_rows[i]["Colour"] = new_rows[i]["Colour"] or "Main"
-                        new_owner[i] = -1
-                    else:
-                        new_bw_owner[i] = -1
-                p2, b2 = t1_from_rows(words, new_rows, new_owner, new_bw_owner, punch, bw)
-                store(p2, b2, f"“{said}”: {label}.")
-        act.caption("Double-click the timeline to clear the selection.")
-
-    grid_col, live_col = st.columns([5, 3])
-    with live_col:
-        sticky_column(f"t1_livebox_{pid}")
-        live_slot = st.container(key=f"t1_livebox_{pid}")
-    with grid_col:
-        _t1_grid(pid, rev, words, rows, owner, bw_owner, punch, bw, pal, store)
-
-    # ---- more settings
-    pop_controls(pid, "t1", s, save, "punch words")
-    s = settings(project)
-    with st.expander("⚙ More settings: exact colours, zoom, text heights, end card, jump cuts"):
-        st.markdown("**Exact colours**")
-        custom_colours(pid, "t1", T1_FIELDS, pal, save)
-        a, b = st.columns(2)
-        push = a.slider("Zoom at the end of each shot", 1.0, 2.0, float(s["push_to"]), 0.05,
-                        key=f"t1_push_{pid}_{st.session_state.get(f't1_rev_{pid}', 0)}",
-                        help="1.55 matches your Resolve zooms. 1.0 = no zoom.")
-        speeds = list(ZOOM_SPEEDS)
-        cur_speed = next((k for k, v in ZOOM_SPEEDS.items() if abs(v - float(s["push_rate"])) < 1e-6), "Gentle")
-        speed = a.radio("Zoom speed", speeds, index=speeds.index(cur_speed), horizontal=True, key=f"t1_speed_{pid}",
-                        help="How fast the zoom moves. Slower = short shots only zoom in a little; long shots "
-                             "still reach the full zoom. 'Fast' zooms all the way in every shot, however short.")
-        if ZOOM_SPEEDS[speed] != float(s["push_rate"]):
-            save(push_rate=ZOOM_SPEEDS[speed])
+        pal = s.get("palette") or T1_PALETTES[DEFAULT_T1_PALETTE]
+        st.markdown(swatch_html([pal["punch"], pal["red"], pal["cream"], pal["subs"], pal["endBg"]],
+                                ["Main", "Colour 2", "Colour 3", "Subtitles", "End card"])
+                    + f"<div style='font-size:13px;opacity:.8;margin:-4px 0 6px'>Zoom: up to {float(s['push_to']):.2f}×, "
+                      f"{next((k for k, v in ZOOM_SPEEDS.items() if abs(v - float(s['push_rate'])) < 1e-6), 'custom').split(' (')[0].lower()} "
+                      f"speed (change in More settings)</div>",
+                    unsafe_allow_html=True)
+        fmt_labels = list(FORMATS)
+        cur_fmt = next((k for k, v in FORMATS.items() if v == s["format"]), fmt_labels[0])
+        fmt = FORMATS[st.radio("Output", fmt_labels, index=fmt_labels.index(cur_fmt), horizontal=True, key=f"t1_fmt_{pid}")]
+        if fmt != s["format"]:
+            save(format=fmt)
             s = settings(project)
-        cta = a.text_input("End card text", s["end_cta"], key=f"t1_cta_{pid}")
-        eye = b.slider("Punch word height (put it on the eyes)", 0.15, 0.75, float(s["eye_line"]), 0.01,
-                       key=f"t1_eye_{pid}", help="0.33 suits a square video, about 0.5 a 9:16 video.")
-        sub = b.slider("Subtitle height", 0.6, 0.95, float(s["sub_line"]), 0.01, key=f"t1_sub_{pid}")
-        new = dict(push_to=push, end_cta=cta, eye_line=eye, sub_line=sub)
-        if any(s[k] != v for k, v in new.items()):
-            if push != s["push_to"]:
-                new["look"] = "Custom"
-            save(**new)
-            s = settings(project)
-        rom = st.checkbox("Write Devanagari words in Roman letters", value=s["romanize"], key=f"t1_rom_{pid}",
-                          help="Rough spelling. Correct the words in the step 4 transcript editor.")
-        if rom != s["romanize"]:
-            save(romanize=rom)
-            st.rerun()
-        st.markdown("**Jump cuts** (the zoom restarts at each one)")
-        cands = s.get("candidates") or []
-        chosen = set(round(c, 3) for c in s.get("cuts") or [])
-        st.caption((f"{len(silence_cuts)} cuts come from removing pauses / repeats and are always used "
-                    f"(shots shorter than {s['min_shot']} s are joined). " if silence_cuts else "")
-                   + ("Tick the real cuts found in the video, untick hand movements." if cands
-                      else ("" if silence_cuts else "No cuts found: the zoom pushes in slowly across the whole video.")))
-        if cands:
-            fps = video_fps(project_dir / src, A)
-            new_chosen = set(c for c in chosen if c in silence_cuts)
-            cols = st.columns(4)
-            for k, c in enumerate(cands):
-                with cols[k % 4]:
-                    png = thumb_pair(project_dir, src, c["t"], fps, A)
-                    if png:
-                        st.image(str(png), use_container_width=True)
-                    if st.checkbox(f"{c['t']:.2f}s cut", value=round(c["t"], 3) in chosen, key=f"t1_cut_{pid}_{c['t']}"):
-                        new_chosen.add(round(c["t"], 3))
-            if new_chosen != chosen:
-                save(cuts=sorted(new_chosen))
-                s = settings(project)
 
-    with live_slot:
+        problem = remotion_problem()
+        if problem:
+            st.error(problem)
+            return
+        keep = A["ensure_keep"](project_dir, project)
+        if not keep:
+            st.info(A["NO_PROJECT_MSG"])
+            return
+        if not project.get("transcript"):
+            st.info("First transcribe the video in Subtitles & title (A. Transcribe) and correct the words there. "
+                    "The words here come from that transcript.")
+            return
+        if project.get("transcript_keep_version") != project.get("keep_version"):
+            st.warning("You changed the cut after transcribing. Transcribe again in Subtitles & title before using this style.")
+            return
+        _, total = A["_offsets"](keep)
         try:
-            live_preview(project_dir, project, A, "t1", COMPOSITION, build_props(project_dir, project, A, src),
-                         s["format"], total, (round(sel[0], 2), round(sel[1], 2)) if idx else None)
-        except Exception as exc:
-            st.warning(f"Live preview is not available: {exc}")
-
-    # ---- 3. full preview
-    st.markdown("#### 3 · Full preview")
-    try:
-        cur_key = props_key(build_props(project_dir, project, A, src))
-    except Exception:
-        cur_key = None
-    max_t = max(0.1, round(total - 0.1, 1))
-    first = float(words[idx[0]]["start"]) if idx else float((punch or [{"Start": 1.0}])[0]["Start"])
-    mode = st.radio("Preview", ["A few seconds", "Whole video (takes longer)", "One frame"], horizontal=True,
-                    key=f"t1_pmode_{pid}", label_visibility="collapsed")
-    p1, p2 = st.columns([2, 1])
-    if mode == "One frame":
-        t_prev = p1.slider("Frame at (seconds)", 0.0, max_t, float(min(round(first + 0.1, 1), max_t)), 0.1,
-                           key=f"t1_tprev_{pid}")
-        if p2.button("Show this frame", key=f"t1_still_{pid}", use_container_width=True):
-            try:
-                with st.spinner("Rendering one frame (about 15 seconds)..."):
-                    st.session_state[f"t1_stillimg_{pid}"] = str(render_still(project_dir, project, A, t_prev))
-            except Exception as exc:
-                st.error(str(exc))
-        still = st.session_state.get(f"t1_stillimg_{pid}")
-        if still and Path(still).exists():
-            st.image(still, width=360, caption="Exact frame from the final render")
-    else:
-        whole = mode.startswith("Whole")
-        if whole:
-            start, length = 0.0, None
-            p1.caption(f"The whole {total:.0f} s video plus the end card, at half resolution.")
-        else:
-            start = p1.slider("Start at (seconds)", 0.0, max_t, float(max(0.0, min(first - 0.5, max_t))), 0.5,
-                              key=f"t1_pstart_{pid}")
-            length = p1.slider("Length (seconds)", 2, 15, 6, 1, key=f"t1_plen_{pid}")
-            p1.caption("About 20 to 40 seconds to make.")
-        if p2.button("Make preview", type="primary", key=f"t1_pbtn_{pid}", use_container_width=True):
-            try:
-                with st.spinner("Making the preview with Remotion..."):
-                    out, key = render_preview(project_dir, project, A, start, length, total)
-                st.session_state[f"t1_prev_{pid}"] = (str(out), key, out.stat().st_mtime)
-            except Exception as exc:
-                st.error(str(exc))
-        prev = st.session_state.get(f"t1_prev_{pid}")
-        if prev and Path(prev[0]).exists():
-            v, info = st.columns([1, 1])
-            v.video(Path(prev[0]).read_bytes())
-            if cur_key and prev[1] != cur_key:
-                info.warning("You changed something after this preview. Click Make preview again to see it.")
-            else:
-                info.success("Preview is up to date with your current settings.")
-
-    # ---- 4. render
-    st.markdown("#### 4 · Render or carry forward")
-    st.caption("Render the video now (about 2-4 minutes for 35 s), or carry it forward to the Visual hook page "
-               "and render it there once, with the hook.")
-    rc, cc = st.columns(2)
-    carry_button(project_dir, project, A, "talking1", cc)
-    if rc.button("Render Talking1 video", type="primary", key=f"t1_render_{pid}", use_container_width=True):
-        try:
-            with st.spinner("Rendering with Remotion..."):
-                out = render_video(project_dir, project, A)
-            st.session_state[f"t1_out_{pid}"] = str(out)
+            with st.spinner("Preparing the cut video..."):
+                src = source_video(project_dir, project, A)
         except Exception as exc:
             st.error(str(exc))
-    res = st.session_state.get(f"t1_out_{pid}")
-    if res and Path(res).exists():
-        v, d = st.columns([1, 1])
-        v.video(res)
-        d.success(f"Rendered: {Path(res).name}")
-        d.caption(f"Saved in: {Path(res).parent}")
-        d.download_button("Download video", Path(res).read_bytes(), file_name=Path(res).name, key=f"t1_dl_{pid}")
+            return
+        silence_cuts = keep_boundaries(project, A)
+        if "candidates" not in s or s.get("candidates_key") != project.get("keep_version"):
+            with st.spinner("Looking for jump cuts..."):
+                cands = detect_cuts(project_dir / src, A)
+            save(candidates=cands, candidates_key=project.get("keep_version"),
+                 cuts=merge_short(silence_cuts + [c["t"] for c in cands if c["likely"]], 0.3))
+            s = settings(project)
+
+    # ---- 2. words
+    with st.expander("2 · Words", expanded=True):
+        use_roman = s["romanize"]
+        words = spoken_words(project, A, use_roman)
+        if "punch" not in s:  # starts as plain subtitles: you pick the punch words (or ask for a suggestion)
+            save(punch=[], bw=[])
+            s = settings(project)
+        punch, bw = s.get("punch") or [], s.get("bw") or []
+        rows, owner, bw_owner = t1_plan_rows(words, punch, bw)
+        rev_key = f"t1_grid_rev_{pid}"
+        rev = st.session_state.get(rev_key, 0)
+
+        def store(new_punch, new_bw, note=None, grid=None):
+            changed = (new_punch, new_bw) != (punch, bw)
+            if changed:
+                save(punch=new_punch, bw=new_bw)
+            if grid is None or not grid_keep(f"t1_applied_{pid}", grid, changed):
+                st.session_state[rev_key] = rev + 1
+            if note:
+                st.session_state[f"t1_note_{pid}"] = note
+            st.rerun()
+
+        c1, c2, c3 = st.columns([4, 1, 1])
+        c1.caption("Every spoken word shows in the small subtitles unless it's a punch word (big, at eye level). "
+                   "In the grid, type a line's **Punch words**. "
+                   "Changes are saved straight away and show in the live preview.")
+        if c2.button("✨ Suggest for me", key=f"t1_sugg_{pid}", use_container_width=True,
+                     help="Replace the punch words and B&W moments with a suggestion."):
+            p0 = suggest_punch(project, A, use_roman)
+            store(p0, suggest_bw(project, A, p0), "New suggestion made.")
+        if c3.button("⌫ All subtitles", key=f"t1_clear_{pid}", use_container_width=True,
+                     help="Remove every punch word and B&W moment: all lines back to plain subtitles."):
+            store([], [], "All lines are plain subtitles now.")
+        note = st.session_state.pop(f"t1_note_{pid}", None)
+        if note:
+            st.toast(note.lstrip("⚠ "), icon="⚠️" if note.startswith("⚠") else "✅")
+
+        sel, idx = None, []  # no timeline selection (the timeline was removed)
+        grid_col, live_col = st.columns([5, 3])
+        with live_col:
+            sticky_column(f"t1_livebox_{pid}")
+            live_slot = st.container(key=f"t1_livebox_{pid}")
+        with grid_col:
+            _t1_grid(pid, rev, words, rows, owner, bw_owner, punch, bw, pal, store)
+
+        # ---- more settings
+        full_subs_control(pid, "t1", s, save, "The whole spoken line at the bottom all the time, also while a punch "
+                                              "word is up. Off = like the reference (hidden under punch words).")
+        pop_controls(pid, "t1", s, save, "punch words")
+        s = settings(project)
+        with st.expander("⚙ More settings: exact colours, zoom, text heights, end card, jump cuts"):
+            st.markdown("**Exact colours**")
+            custom_colours(pid, "t1", T1_FIELDS, pal, save)
+            a, b = st.columns(2)
+            push = a.slider("Zoom at the end of each shot", 1.0, 2.0, float(s["push_to"]), 0.05,
+                            key=f"t1_push_{pid}_{st.session_state.get(f't1_rev_{pid}', 0)}",
+                            help="1.55 matches your Resolve zooms. 1.0 = no zoom.")
+            speeds = list(ZOOM_SPEEDS)
+            cur_speed = next((k for k, v in ZOOM_SPEEDS.items() if abs(v - float(s["push_rate"])) < 1e-6), "Gentle")
+            speed = a.radio("Zoom speed", speeds, index=speeds.index(cur_speed), horizontal=True, key=f"t1_speed_{pid}",
+                            help="How fast the zoom moves. Slower = short shots only zoom in a little; long shots "
+                                 "still reach the full zoom. 'Fast' zooms all the way in every shot, however short.")
+            if ZOOM_SPEEDS[speed] != float(s["push_rate"]):
+                save(push_rate=ZOOM_SPEEDS[speed])
+                s = settings(project)
+            cta = a.text_input("End card text", s["end_cta"], key=f"t1_cta_{pid}", placeholder="Blank = no end card")
+            eye = b.slider("Punch word height (put it on the eyes)", 0.15, 0.75, float(s["eye_line"]), 0.01,
+                           key=f"t1_eye_{pid}", help="0.33 suits a square video, about 0.5 a 9:16 video.")
+            sub = b.slider("Subtitle height", 0.6, 0.95, float(s["sub_line"]), 0.01, key=f"t1_sub_{pid}")
+            new = dict(push_to=push, end_cta=cta, eye_line=eye, sub_line=sub)
+            if any(s[k] != v for k, v in new.items()):
+                if push != s["push_to"]:
+                    new["look"] = "Custom"
+                save(**new)
+                s = settings(project)
+            rom = st.checkbox("Write Devanagari words in Roman letters", value=s["romanize"], key=f"t1_rom_{pid}",
+                              help="Rough spelling. Correct the words in the Subtitles & title transcript editor.")
+            if rom != s["romanize"]:
+                save(romanize=rom)
+                st.rerun()
+            st.markdown("**Jump cuts** (the zoom restarts at each one)")
+            cands = s.get("candidates") or []
+            chosen = set(round(c, 3) for c in s.get("cuts") or [])
+            st.caption((f"{len(silence_cuts)} cuts come from removing pauses / repeats and are always used "
+                        f"(shots shorter than {s['min_shot']} s are joined). " if silence_cuts else "")
+                       + ("Tick the real cuts found in the video, untick hand movements." if cands
+                          else ("" if silence_cuts else "No cuts found: the zoom pushes in slowly across the whole video.")))
+            if cands:
+                fps = video_fps(project_dir / src, A)
+                new_chosen = set(c for c in chosen if c in silence_cuts)
+                cols = st.columns(4)
+                for k, c in enumerate(cands):
+                    with cols[k % 4]:
+                        png = thumb_pair(project_dir, src, c["t"], fps, A)
+                        if png:
+                            st.image(str(png), use_container_width=True)
+                        if st.checkbox(f"{c['t']:.2f}s cut", value=round(c["t"], 3) in chosen, key=f"t1_cut_{pid}_{c['t']}"):
+                            new_chosen.add(round(c["t"], 3))
+                if new_chosen != chosen:
+                    save(cuts=sorted(new_chosen))
+                    s = settings(project)
+
+        with live_slot:
+            try:
+                live_preview(project_dir, project, A, "t1", COMPOSITION, build_props(project_dir, project, A, src),
+                             s["format"], total, (round(sel[0], 2), round(sel[1], 2)) if idx else None)
+            except Exception as exc:
+                st.warning(f"Live preview is not available: {exc}")
+
+    # ---- 3. full preview
+    with st.expander("3 · Full preview", expanded=True):
+        try:
+            cur_key = props_key(build_props(project_dir, project, A, src))
+        except Exception:
+            cur_key = None
+        max_t = max(0.1, round(total - 0.1, 1))
+        first = float(words[idx[0]]["start"]) if idx else float((punch or [{"Start": 1.0}])[0]["Start"])
+        mode = st.radio("Preview", ["A few seconds", "Whole video (takes longer)", "One frame"], horizontal=True,
+                        key=f"t1_pmode_{pid}", label_visibility="collapsed")
+        p1, p2 = st.columns([2, 1])
+        if mode == "One frame":
+            t_prev = p1.slider("Frame at (seconds)", 0.0, max_t, float(min(round(first + 0.1, 1), max_t)), 0.1,
+                               key=f"t1_tprev_{pid}")
+            if p2.button("Show this frame", key=f"t1_still_{pid}", use_container_width=True):
+                try:
+                    with st.spinner("Rendering one frame (about 15 seconds)..."):
+                        st.session_state[f"t1_stillimg_{pid}"] = str(render_still(project_dir, project, A, t_prev))
+                except Exception as exc:
+                    st.error(str(exc))
+            still = st.session_state.get(f"t1_stillimg_{pid}")
+            if still and Path(still).exists():
+                st.image(still, width=360, caption="Exact frame from the final render")
+        else:
+            whole = mode.startswith("Whole")
+            if whole:
+                start, length = 0.0, None
+                p1.caption(f"The whole {total:.0f} s video plus the end card, at half resolution.")
+            else:
+                start = p1.slider("Start at (seconds)", 0.0, max_t, float(max(0.0, min(first - 0.5, max_t))), 0.5,
+                                  key=f"t1_pstart_{pid}")
+                length = p1.slider("Length (seconds)", 2, 15, 6, 1, key=f"t1_plen_{pid}")
+                p1.caption("About 20 to 40 seconds to make.")
+            if p2.button("Make preview", type="primary", key=f"t1_pbtn_{pid}", use_container_width=True):
+                try:
+                    with st.spinner("Making the preview with Remotion..."):
+                        out, key = render_preview(project_dir, project, A, start, length, total)
+                    st.session_state[f"t1_prev_{pid}"] = (str(out), key, out.stat().st_mtime)
+                except Exception as exc:
+                    st.error(str(exc))
+            prev = st.session_state.get(f"t1_prev_{pid}")
+            if prev and Path(prev[0]).exists():
+                v, info = st.columns([1, 1])
+                v.video(Path(prev[0]).read_bytes())
+                if cur_key and prev[1] != cur_key:
+                    info.warning("You changed something after this preview. Click Make preview again to see it.")
+                else:
+                    info.success("Preview is up to date with your current settings.")
+
+    # ---- 4. render
+    with st.expander("4 · Render or carry forward", expanded=True):
+        st.caption("Render the video now (about 2-4 minutes for 35 s), or carry it forward to the Visual hook page "
+                   "and render it there once, with the hook.")
+        rc, cc = st.columns(2)
+        carry_button(project_dir, project, A, "talking1", cc)
+        if rc.button("Render capturedbytahaa video", type="primary", key=f"t1_render_{pid}", use_container_width=True):
+            try:
+                with st.spinner("Rendering with Remotion..."):
+                    out = render_video(project_dir, project, A)
+                st.session_state[f"t1_out_{pid}"] = str(out)
+            except Exception as exc:
+                st.error(str(exc))
+        res = st.session_state.get(f"t1_out_{pid}")
+        if res and Path(res).exists():
+            v, d = st.columns([1, 1])
+            v.video(res)
+            d.success(f"Rendered: {Path(res).name}")
+            d.caption(f"Saved in: {Path(res).parent}")
+            d.download_button("Download video", Path(res).read_bytes(),
+                                file_name=A["download_name"](project, Path(res).name), key=f"t1_dl_{pid}")

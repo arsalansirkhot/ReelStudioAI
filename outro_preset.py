@@ -23,7 +23,7 @@ PRESETS = {"mostly kokni": ("mostly", "kokni"), "randomly arsalan": ("randomly",
            "My own text": None}
 SIZES = {"Like the reference": 1.0, "Bigger": 1.4, "Biggest": 1.9}
 COLOURS = {"White card, black text": ("#FDFDFD", "#111111"), "Black card, white text": ("#111111", "#F7F7F7")}
-SOURCES = ("talking1_*.mp4", "template2_*.mp4", "template3_*.mp4")
+SOURCES = ("talking1_*.mp4", "template2_*.mp4", "template3_*.mp4", "talking3_*.mp4")
 SKIP = ("talking1_source", "_preview", "_still", "_outro")
 
 
@@ -64,9 +64,9 @@ def build(project_dir, project, A, s, pick, key):
         src = t1.source_video(project_dir, project, A)
         base_props = json.loads(Path(mod.build_props(project_dir, project, A, src)).read_text(encoding="utf-8"))
         props = {"base": t1.CARRY_TEMPLATES[key][0], "baseProps": base_props}
-        if s["with_hook"]:
-            props["hook"] = vh.hook_props(project_dir, vh.settings(project))
         fmt = mod.settings(project)["format"]
+        if s["with_hook"]:
+            props["hook"] = vh.hook_props(project_dir, vh.settings(project), project, A, t1.frame_size(fmt, project))
         out = f"{key}_{fmt.replace(':', 'x')}{'_hook' if s['with_hook'] else ''}_outro.mp4"
         total = float(A["probe_video"](project_dir / src).get("duration_seconds") or 1)
     else:
@@ -127,9 +127,6 @@ def live(project_dir, project, A, pid, props, fmt, total):
 # ------------------------------------------------------------------ the step (UI)
 def step(project_dir, project, A):
     pid = project["project_id"]
-    st.subheader("Outro")
-    st.caption("A short end card after your video: a steady word and a word that flips through handwritten "
-               "fonts, like the outro reference.")
 
     def save(**ch):
         save_settings(project_dir, project, A, **ch)
@@ -146,77 +143,78 @@ def step(project_dir, project, A):
     s = settings(project)
 
     # ---- 1. video
-    st.markdown("#### 1 · Video")
-    options = (["carry"] if key else []) + [p.name for p in vids]
-    names = {p.name: label(p) for p in vids}
-    if key:
-        names["carry"] = (f"{t1.CARRY_TEMPLATES[key][1]} · carried forward (not rendered yet; renders once here, "
-                          "with the outro)")
-    cur = s.get("video") if s.get("video") in options else options[0]
-    pick = st.selectbox("Add the outro to", options, index=options.index(cur), format_func=names.get,
-                        key=f"outro_vid_{pid}", help="The carried-forward template (with its page's latest "
-                                                      "settings), then your finished videos, newest first.")
-    if pick != s.get("video"):
-        save(video=pick)
-    if pick == "carry":
-        wh = st.checkbox("Include the visual hook at the start (as set on the Visual hook page)",
-                         value=bool(s["with_hook"]), key=f"outro_hook_{pid}")
-        if wh != bool(s["with_hook"]):
-            save(with_hook=wh)
-            s = settings(project)
+    with st.expander("1 · Video", expanded=True):
+        options = (["carry"] if key else []) + [p.name for p in vids]
+        names = {p.name: label(p) for p in vids}
+        if key:
+            names["carry"] = (f"{t1.CARRY_TEMPLATES[key][1]} · carried forward (not rendered yet; renders once here, "
+                              "with the outro)")
+        cur = s.get("video") if s.get("video") in options else options[0]
+        pick = st.selectbox("Add the outro to", options, index=options.index(cur), format_func=names.get,
+                            key=f"outro_vid_{pid}", help="The carried-forward template (with its page's latest "
+                                                          "settings), then your finished videos, newest first.")
+        if pick != s.get("video"):
+            save(video=pick)
+        if pick == "carry":
+            wh = st.checkbox("Include the visual hook at the start (as set on the Visual hook page)",
+                             value=bool(s["with_hook"]), key=f"outro_hook_{pid}")
+            if wh != bool(s["with_hook"]):
+                save(with_hook=wh)
+                s = settings(project)
 
     # ---- 2. outro
-    st.markdown("#### 2 · Outro")
-    a, b = st.columns([1, 1])
-    presets = list(PRESETS)
-    preset = a.radio("Text", presets, index=presets.index(s["preset"]) if s["preset"] in presets else 0,
-                     key=f"outro_preset_{pid}", horizontal=True,
-                     help="The first word stays; the second word flips through handwritten fonts.")
-    text1, text2 = s["text1"], s["text2"]
-    if PRESETS.get(preset) is None:
-        c, d = a.columns(2)
-        text1 = c.text_input("Text 1 (steady)", value=s["text1"], key=f"outro_t1_{pid}")
-        text2 = d.text_input("Text 2 (flips fonts)", value=s["text2"], key=f"outro_t2_{pid}")
-    seconds = b.slider("Length (seconds)", 0.5, 4.0, float(s["seconds"]), 0.1, key=f"outro_len_{pid}",
-                       help="How long the outro card stays. 1-2 s is usual.")
-    sizes, cols = list(SIZES), list(COLOURS)
-    size = b.radio("Text size", sizes, index=sizes.index(s["size"]) if s["size"] in sizes else 0,
-                   key=f"outro_size_{pid}", horizontal=True)
-    colours = b.radio("Colours", cols, index=cols.index(s["colours"]) if s["colours"] in cols else 0,
-                      key=f"outro_col_{pid}", horizontal=True)
-    new = dict(preset=preset, text1=text1, text2=text2, seconds=round(seconds, 2), size=size, colours=colours)
-    if any(new[k] != s.get(k) for k in new):
-        save(**new)
-        s = settings(project)
+    with st.expander("2 · Outro", expanded=True):
+        a, b = st.columns([1, 1])
+        presets = list(PRESETS)
+        preset = a.radio("Text", presets, index=presets.index(s["preset"]) if s["preset"] in presets else 0,
+                         key=f"outro_preset_{pid}", horizontal=True,
+                         help="The first word stays; the second word flips through handwritten fonts.")
+        text1, text2 = s["text1"], s["text2"]
+        if PRESETS.get(preset) is None:
+            c, d = a.columns(2)
+            text1 = c.text_input("Text 1 (steady)", value=s["text1"], key=f"outro_t1_{pid}")
+            text2 = d.text_input("Text 2 (flips fonts)", value=s["text2"], key=f"outro_t2_{pid}")
+        seconds = b.slider("Length (seconds)", 0.5, 4.0, float(s["seconds"]), 0.1, key=f"outro_len_{pid}",
+                           help="How long the outro card stays. 1-2 s is usual.")
+        sizes, cols = list(SIZES), list(COLOURS)
+        size = b.radio("Text size", sizes, index=sizes.index(s["size"]) if s["size"] in sizes else 0,
+                       key=f"outro_size_{pid}", horizontal=True)
+        colours = b.radio("Colours", cols, index=cols.index(s["colours"]) if s["colours"] in cols else 0,
+                          key=f"outro_col_{pid}", horizontal=True)
+        new = dict(preset=preset, text1=text1, text2=text2, seconds=round(seconds, 2), size=size, colours=colours)
+        if any(new[k] != s.get(k) for k in new):
+            save(**new)
+            s = settings(project)
 
-    try:
-        props_path, props, out_name, fmt, total = build(project_dir, project, A, s, pick, key)
-    except Exception as exc:
-        st.error(f"Could not prepare the video: {exc}")
-        return
+        try:
+            props_path, props, out_name, fmt, total = build(project_dir, project, A, s, pick, key)
+        except Exception as exc:
+            st.error(f"Could not prepare the video: {exc}")
+            return
 
     # ---- 3. preview
-    st.markdown("#### 3 · Preview")
-    left, _ = st.columns([1, 1])
-    with left:
-        live(project_dir, project, A, pid, props, fmt, total)
+    with st.expander("3 · Preview", expanded=True):
+        left, _ = st.columns([1, 1])
+        with left:
+            live(project_dir, project, A, pid, props, fmt, total)
 
     # ---- 4. render
-    st.markdown("#### 4 · Render")
-    st.caption(f"Makes {out_name}" + (" in one render (template, hook and outro together)." if pick == "carry"
-                                      else ", your video with the outro added at the end."))
-    if st.button("Render with the outro", type="primary", key=f"outro_render_{pid}"):
-        try:
-            with st.spinner("Rendering with Remotion..."):
-                out = render(project_dir, props_path, out_name)
-            st.session_state[f"outro_out_{pid}"] = str(out)
-        except Exception as exc:
-            st.error(str(exc))
-    res = st.session_state.get(f"outro_out_{pid}")
-    if res and Path(res).exists():
-        v, dl = st.columns([1, 1])
-        v.video(res)
-        dl.success(f"Rendered: {Path(res).name}")
-        dl.caption(f"Saved in: {Path(res).parent}")
-        dl.download_button("Download video", Path(res).read_bytes(), file_name=Path(res).name,
-                           key=f"outro_dl_{pid}")
+    with st.expander("4 · Render", expanded=True):
+        st.caption(f"Makes {out_name}" + (" in one render (template, hook and outro together)." if pick == "carry"
+                                          else ", your video with the outro added at the end."))
+        if st.button("Render with the outro", type="primary", key=f"outro_render_{pid}"):
+            try:
+                with st.spinner("Rendering with Remotion..."):
+                    out = render(project_dir, props_path, out_name)
+                st.session_state[f"outro_out_{pid}"] = str(out)
+            except Exception as exc:
+                st.error(str(exc))
+        res = st.session_state.get(f"outro_out_{pid}")
+        if res and Path(res).exists():
+            v, dl = st.columns([1, 1])
+            v.video(res)
+            dl.success(f"Rendered: {Path(res).name}")
+            dl.caption(f"Saved in: {Path(res).parent}")
+            dl.download_button("Download video", Path(res).read_bytes(),
+                                 file_name=A["download_name"](project, Path(res).name),
+                               key=f"outro_dl_{pid}")
