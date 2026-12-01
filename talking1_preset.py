@@ -18,6 +18,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 from pathlib import Path
 
 import numpy as np
@@ -71,6 +72,17 @@ def remotion_problem():
 
 def settings(project):
     return {**DEFAULTS, **(project.get("talking1") or {})}
+
+
+_SOURCE_LOCK = threading.Lock()
+
+
+def load_settings_file(project_dir):
+    """The Talking1 settings as saved on disk (another rerun may have saved newer ones than this page holds)."""
+    try:
+        return json.loads((Path(project_dir) / "project.json").read_text(encoding="utf-8")).get("talking1") or {}
+    except Exception:
+        return {}
 
 
 def save_settings(project_dir, project, A, **changes):
@@ -384,17 +396,31 @@ def source_video(project_dir, project, A):
     """The reviewed cut as one plain video (no captions). Remotion reads it from the project folder."""
     if project.get("keep_is_full") and not (project.get("denoise") or {}).get("on"):
         return project["video_file"]
-    key = [project.get("keep_version", 0), A["denoise_filter"](project)]
+    # "v2": sources made before the safe write below may be garbled; rebuild them once
+    key = [project.get("keep_version", 0), A["denoise_filter"](project), "v2"]
     out = project_dir / SOURCE_NAME
-    if out.exists() and settings(project).get("source_key") == key:
-        return SOURCE_NAME
-    stm = A["cut_statements"](project["keep"], project["fps"], A["denoise_filter"](project))
-    stm.append("[vc]format=yuv420p[vout]")
-    A["run_graph"](["-i", str(project_dir / project["video_file"])], ";".join(stm),
-                   ["-map", "[vout]", "-map", "[ac]", "-c:v", "libx264", "-preset", "veryfast", "-crf", "17",
-                    "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(out)],
-                   str(project_dir), project_dir / "graph_talking1.txt")
-    save_settings(project_dir, project, A, source_key=key)
+    # One build at a time: if the page reruns while FFmpeg is still writing, a second build used to write the
+    # same file at once and garble it (the render then shows still frames).
+    with _SOURCE_LOCK:
+        saved = (load_settings_file(project_dir) or {}).get("source_key")
+        if out.exists() and key in (settings(project).get("source_key"), saved):
+            return SOURCE_NAME
+        tmp = project_dir / f"talking1_source_building_{os.getpid()}_{threading.get_ident()}.mp4"
+        stm = A["cut_statements"](project["keep"], project["fps"], A["denoise_filter"](project))
+        stm.append("[vc]format=yuv420p[vout]")
+        try:
+            A["run_graph"](["-i", str(project_dir / project["video_file"])], ";".join(stm),
+                           ["-map", "[vout]", "-map", "[ac]", "-c:v", "libx264", "-preset", "veryfast", "-crf", "17",
+                            "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(tmp)],
+                           str(project_dir), project_dir / "graph_talking1.txt")
+            bad = subprocess.run([A["FFMPEG"], "-v", "error", "-i", str(tmp), "-f", "null", "-"],
+                                 capture_output=True, text=True).stderr.strip()
+            if bad:
+                raise RuntimeError("The prepared video did not come out cleanly; please try again.\n" + bad[-600:])
+            os.replace(tmp, out)  # the finished file appears in one step
+        finally:
+            tmp.unlink(missing_ok=True)
+        save_settings(project_dir, project, A, source_key=key)
     return SOURCE_NAME
 
 
