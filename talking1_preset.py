@@ -762,11 +762,19 @@ def run_remotion(args, project_dir):
     else:
         cmd = [npx_path(), "remotion", *args]
     cmd += ["--public-dir", str(project_dir), "--log", "error"]
-    r = subprocess.run(cmd, cwd=str(REMOTION_DIR), capture_output=True, text=True, encoding="utf-8",
-                       errors="replace")
-    if r.returncode != 0:
-        detail = "\n".join(x for x in (r.stderr.strip(), r.stdout.strip()) if x)
-        raise RuntimeError("Remotion failed:\n" + detail[-2500:])
+    # Remotion's video encoder sometimes crashes once for no lasting reason (and dumps binary junk as its
+    # error); a second try normally works, so retry once before reporting.
+    for attempt in range(2):
+        r = subprocess.run(cmd, cwd=str(REMOTION_DIR), capture_output=True, text=True, encoding="utf-8",
+                           errors="replace")
+        if r.returncode == 0:
+            return
+    detail = "\n".join(x for x in (r.stderr.strip(), r.stdout.strip()) if x)
+    detail = re.sub(r"\x1b\[[0-9;]*m", "", detail)  # colour codes
+    lines = [ln for ln in detail.splitlines()
+             if ln.strip() and sum(c.isprintable() and c != "�" for c in ln) >= 0.9 * len(ln)]
+    raise RuntimeError("Remotion failed twice. Try rendering again; if it keeps failing, close other apps "
+                       "and retry.\n\n" + "\n".join(lines)[-2500:])
 
 
 def render_still(project_dir, project, A, t):
