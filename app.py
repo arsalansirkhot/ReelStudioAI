@@ -136,8 +136,8 @@ try:
 except Exception:
     clean_audio_preset = None
 
-STEPS = ["Remove pauses", "Remove repeats", "Subtitles & title"]
-SUBS_IDX = 2  # the subtitles & title step (its footer exports with the caption settings)
+STEPS = ["Remove pauses", "Remove repeats", "Subtitles", "basictemplate"]
+SUBS_IDX = 3  # the basictemplate step (zoom, captions style, title; its footer exports with those settings)
 if talking1_preset:
     STEPS.append("capturedbytahaa")  # Talking1 style
 if talking1_preset and template2_preset:
@@ -2889,6 +2889,21 @@ def _section_footer(project_dir, project, idx, next_label):
     if not keep:
         st.info(NO_PROJECT_MSG)
         return
+    templates = [x for x in STEPS if x.split(" · ", 1)[-1] in TEMPLATE_STEPS]
+
+    def _continue_to(col, options, placeholder):
+        def _go():
+            pick = st.session_state.get(f"sf_tpl_{pid}_{idx}")
+            if pick:
+                st.session_state["_goto"] = pick
+                st.session_state[f"sf_tpl_{pid}_{idx}"] = None
+        col.selectbox("Continue to", options, index=None, placeholder=placeholder, key=f"sf_tpl_{pid}_{idx}",
+                      on_change=_go, format_func=lambda x: x.split(" · ", 1)[-1])
+
+    if idx == SUBS_IDX - 1:  # Subtitles: on to basictemplate or a template
+        c1, _ = st.columns(2)
+        _continue_to(c1, [STEPS[SUBS_IDX]] + templates, "Pick basictemplate or a template")
+        return
     style = {**DEFAULT_STYLE, **(project.get("style") or {})}
     parts = [f"pauses/repeats removed: {'yes' if not project.get('keep_is_full', True) else 'no (full video)'}",
              f"subtitles: {'on' if style['show'] and caption_segments(project) else 'none'}",
@@ -2905,7 +2920,7 @@ def _section_footer(project_dir, project, idx, next_label):
         reframe_panel(project_dir, project, idx, size_px, fit_val, style)
     elif reframe_values(project):
         z = project["reframe"]
-        st.caption(f"Video zoom: {z['zoom']}% (left/right {z['x']}, up/down {z['y']}), as set in section B above.")
+        st.caption(f"Video zoom: {z['zoom']}% (left/right {z['x']}, up/down {z['y']}), as set in section A above.")
     c1, c2 = st.columns(2)
     if c1.button("Export video now", type="primary", key=f"sf_exp_{pid}_{idx}"):
         try:
@@ -2915,16 +2930,8 @@ def _section_footer(project_dir, project, idx, next_label):
             st.session_state[f"sf_out_{pid}"] = (str(out), elog)
         except Exception as exc:
             st.error(str(exc))
-    templates = [x for x in STEPS if x.split(" · ", 1)[-1] in TEMPLATE_STEPS]
     if idx == SUBS_IDX and templates:
-        def _go_template():
-            pick = st.session_state.get(f"sf_tpl_{pid}")
-            if pick:
-                st.session_state["_goto"] = pick
-                st.session_state[f"sf_tpl_{pid}"] = None
-        c2.selectbox("Continue to", templates, index=None, placeholder="Pick a template",
-                     key=f"sf_tpl_{pid}", on_change=_go_template,
-                     format_func=lambda x: x.split(" · ", 1)[-1])
+        _continue_to(c2, templates, "Pick a template")
     elif idx + 1 < len(STEPS):
         c2.button(next_label, key=f"sf_next_{pid}_{idx}",
                   on_click=lambda: st.session_state.update(_goto=STEPS[idx + 1]))
@@ -2942,20 +2949,27 @@ def _section_footer(project_dir, project, idx, next_label):
 
 
 def step_subtitles(project_dir, project):
-    with st.expander("A. Transcribe", expanded=True):
+    with st.expander("Transcribe", expanded=True):
         step_transcript(project_dir, project)
+
+
+def step_basic(project_dir, project):
+    """basictemplate: video zoom, captions style (and English), title, with a live preview; exports below."""
     keep = ensure_keep(project_dir, project)
     if not keep:
+        st.info(NO_PROJECT_MSG)
         return
+    if not project.get("transcript"):
+        st.info("Transcribe the video in Subtitles first; the captions here come from that transcript.")
     left, right = st.columns([3, 2])
     with left:
         size_now, fit_now = shared_format(project)
         reframe_panel(project_dir, project, SUBS_IDX, size_now, fit_now,
                       {**DEFAULT_STYLE, **(project.get("style") or {})}, still=False,
-                      label="B. Video zoom and position")
-        with st.expander("C. Captions style and English", expanded=True):
+                      label="A. Video zoom and position")
+        with st.expander("B. Captions style and English", expanded=True):
             cap_style = step_captions(project_dir, project)
-        with st.expander("D. Title", expanded=True):
+        with st.expander("C. Title", expanded=True):
             title_res = step_title(project_dir, project)
     with right:
         st.markdown('<div class="sticky-preview"></div>', unsafe_allow_html=True)
@@ -2975,8 +2989,8 @@ def step_subtitles(project_dir, project):
             st.error(f"Preview could not be prepared: {exc}")
 
 
-SECTIONS = [(step_draft, "Continue: remove repeats →"), (step_review, "Continue: subtitles and title →"),
-            (step_subtitles, "")]
+SECTIONS = [(step_draft, "Continue: remove repeats →"), (step_review, "Continue: subtitles →"),
+            (step_subtitles, ""), (step_basic, "")]
 if talking1_preset:  # Talking1 add-on
     SECTIONS[2] = (step_subtitles, "Continue: capturedbytahaa →")
     SECTIONS.append((lambda pdir_, pdata_: talking1_preset.step(pdir_, pdata_, globals()), None))

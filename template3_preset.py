@@ -349,11 +349,11 @@ def step(project_dir, project, A):
             st.toast(note.lstrip("⚠ "), icon="⚠️" if note.startswith("⚠") else "✅")
 
         if not project.get("transcript"):
-            st.info("Next, transcribe the voice-over in Subtitles & title (A. Transcribe) and correct the words there. "
+            st.info("Next, transcribe the voice-over in Subtitles and correct the words there. "
                     "The lines and text here come from that transcript.")
             return
         if project.get("transcript_keep_version") != project.get("keep_version"):
-            st.warning("You changed the cut after transcribing. Transcribe again in Subtitles & title before using this template.")
+            st.warning("You changed the cut after transcribing. Transcribe again in Subtitles before using this template.")
             return
         _, total = A["_offsets"](keep)
         try:
@@ -380,7 +380,7 @@ def step(project_dir, project, A):
             save(events=[])
             s = settings(project)
         events, brolls = s.get("events") or [], s.get("brolls") or []
-        fresh = t2.refresh_texts(events, words)  # corrections made in Subtitles & title since the words were picked
+        fresh = t2.refresh_texts(events, words)  # corrections made in Subtitles since the words were picked
         if fresh != events:
             save(events=fresh)
             events = fresh

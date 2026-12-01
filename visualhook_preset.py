@@ -183,7 +183,7 @@ def intro_props(project_dir, project, A, s, out_wh):
     """The intro: its frames + cut-outs (made once) and the phrases from the transcript."""
     words = t1.spoken_words(project, A, True)
     if not words:
-        raise RuntimeError("Intro words needs the transcript: transcribe the video in Subtitles & title first.")
+        raise RuntimeError("Intro words needs the transcript: transcribe the video in Subtitles first.")
     secs = round(float(s["intro_seconds"]), 2)
     src = t1.source_video(project_dir, project, A)
     bar = {}
@@ -349,7 +349,7 @@ def intro_controls(project, A, pid, s, save):
         save(intro_seconds=round(secs, 2), intro_line=round(line, 3), intro_color=color.upper())
     words = t1.spoken_words(project, A, True)
     if not words:
-        st.warning("Intro words needs the transcript: transcribe the video in Subtitles & title first.")
+        st.warning("Intro words needs the transcript: transcribe the video in Subtitles first.")
         return
     edits = dict(s.get("intro_edits") or {})
     phrases = intro_phrases(words, secs, edits)

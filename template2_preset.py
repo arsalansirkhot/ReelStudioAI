@@ -535,11 +535,11 @@ def step(project_dir, project, A):
             st.info(A["NO_PROJECT_MSG"])
             return
         if not project.get("transcript"):
-            st.info("First transcribe the video in Subtitles & title (A. Transcribe) and correct the words there. "
+            st.info("First transcribe the video in Subtitles and correct the words there. "
                     "The words here come from that transcript.")
             return
         if project.get("transcript_keep_version") != project.get("keep_version"):
-            st.warning("You changed the cut after transcribing. Transcribe again in Subtitles & title before using this template.")
+            st.warning("You changed the cut after transcribing. Transcribe again in Subtitles before using this template.")
             return
         _, total = A["_offsets"](keep)
         try:
@@ -564,7 +564,7 @@ def step(project_dir, project, A):
             save(events=[])
             s = settings(project)
         events = s.get("events") or []
-        fresh = refresh_texts(events, words)  # corrections made in Subtitles & title since the words were picked
+        fresh = refresh_texts(events, words)  # corrections made in Subtitles since the words were picked
         if fresh != events:
             save(events=fresh)
             events = fresh
@@ -639,7 +639,7 @@ def step(project_dir, project, A):
                 save(**new)
                 s = settings(project)
             rom = st.checkbox("Write Devanagari words in Roman letters", value=s["romanize"], key=f"t2_rom_{pid}",
-                              help="Rough spelling. Correct the words in the Subtitles & title transcript editor.")
+                              help="Rough spelling. Correct the words in the Subtitles transcript editor.")
             if rom != s["romanize"]:
                 save(romanize=rom)
                 st.rerun()
