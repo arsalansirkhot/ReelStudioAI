@@ -19,7 +19,8 @@ import talking1_preset as t1
 import visualhook_preset as vh
 
 KEY = "outro"
-PRESETS = {"mostly kokni": ("mostly", "kokni"), "randomly arsalan": ("randomly", "arsalan"),
+# "follow": one word on its own that flips through the handwritten fonts (no steady word)
+PRESETS = {"follow": ("", "follow"), "mostly kokni": ("mostly", "kokni"), "randomly arsalan": ("randomly", "arsalan"),
            "My own text": None}
 SIZES = {"Like the reference": 1.0, "Bigger": 1.4, "Biggest": 1.9}
 COLOURS = {"White card, black text": ("#FDFDFD", "#111111"), "Black card, white text": ("#111111", "#F7F7F7")}
@@ -170,7 +171,8 @@ def step(project_dir, project, A):
         presets = list(PRESETS)
         preset = a.radio("Text", presets, index=presets.index(s["preset"]) if s["preset"] in presets else 0,
                          key=f"outro_preset_{pid}", horizontal=True,
-                         help="The first word stays; the second word flips through handwritten fonts.")
+                         help="follow: one word that flips through handwritten fonts. The others: the first word "
+                              "stays and the second flips.")
         text1, text2 = s["text1"], s["text2"]
         if PRESETS.get(preset) is None:
             c, d = a.columns(2)

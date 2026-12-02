@@ -81,7 +81,8 @@ def _line_rows(words, groups, rows, owner, big):
 def _as_t1(rec):
     """A grid row in the shape talking1's line logic expects (no colour / B&W columns here)."""
     text = str(t1.cell(rec.get("Big words"))).strip()
-    return {"Punch words": text, "Colour": "Main" if text else None, "B&W": False}
+    return {"Punch words": text, "Colour": "Main" if text else None, "B&W": False,
+            t1.POP_COL: rec.get(t1.POP_COL)}
 
 
 def _grid(pid, rev, words, rows, owner, big, store):
@@ -96,14 +97,14 @@ def _grid(pid, rev, words, rows, owner, big, store):
          "Line": st.column_config.TextColumn(width="medium"),
          "Big words": st.column_config.TextColumn(
              width="medium", help="The word(s) of this line shown alone, big (e.g. 'exponentially'). Several: "
-                                  "separate with /. Empty = only the normal captions."),
+                                  "separate with commas. Empty = only the normal captions."),
          t1.POP_COL: st.column_config.CheckboxColumn(help=t1.POP_COL_HELP)},
         disabled=["Time", "Line"])
     if t1.grid_changed(edited, df, ["Big words", t1.POP_COL]):
         recs = edited.to_dict("records")
         b2, notes = big, []
         if t1.grid_changed(edited, df, ["Big words"]):
-            old = [_as_t1({"Big words": ln["Punch words"]}) for ln in lines]
+            old = [_as_t1({"Big words": ln["Punch words"], t1.POP_COL: ln[t1.POP_COL]}) for ln in lines]
             b2, _, notes = t1.t1_apply_line_rows(words, groups, rows, owner, [None] * len(words), big, [],
                                                  old, [_as_t1(r) for r in recs])
         if t1.grid_changed(edited, df, [t1.POP_COL]):
@@ -179,7 +180,7 @@ def step(project_dir, project, A):
                    "preview.")
         if c2.button("✨ Suggest for me", key=f"t3k_sugg_{pid}", use_container_width=True,
                      help="Pick big words for you (the strongest word of a few lines)."):
-            store(t1.suggest_punch(project, A, s["romanize"]), "New suggestion made.")
+            store([{**p, "Pop": False} for p in t1.suggest_punch(project, A, s["romanize"])], "New suggestion made.")
         if c3.button("⌫ All captions", key=f"t3k_clear_{pid}", use_container_width=True,
                      help="Remove every big word: all lines back to plain captions."):
             store([], "All lines are plain captions now.")

@@ -259,7 +259,7 @@ def _grid(pid, rev, words, groups, lines, rows, owner, events, brolls, clip_ids,
          "Line": st.column_config.TextColumn(width="medium"),
          "Show as": st.column_config.SelectboxColumn(options=t2.SHOW, required=True),
          "Pop words": st.column_config.TextColumn(
-             help="Accent: the word(s) of this line that pop out (several: separate with /). Quote / Video card: "
+             help="Accent: the word(s) of this line that pop out (several: separate with commas). Quote / Video card: "
                   "the text shown. Typing here on a caption line makes it an accent."),
          "B-roll": st.column_config.SelectboxColumn(
              options=clip_ids, help="The clip shown over this line. The same clip on the next lines keeps playing."),
@@ -405,7 +405,7 @@ def step(project_dir, project, A):
                    "preview.")
         if c2.button("✨ Suggest text", key=f"t3_sugg_{pid}", use_container_width=True,
                      help="Replace the text plan with a suggestion. B-roll stays."):
-            store(t2.suggest_events(project, A, use_roman, total), brolls, "New text suggestion made.")
+            store([{**e, "Pop": False} for e in t2.suggest_events(project, A, use_roman, total)], brolls, "New text suggestion made.")
         if c3.button("⌫ All captions", key=f"t3_clear_{pid}", use_container_width=True,
                      help="Every line's text back to a plain caption. B-roll stays."):
             store([], brolls, "All lines are plain captions now.")

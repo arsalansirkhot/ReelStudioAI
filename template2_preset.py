@@ -267,7 +267,7 @@ def events_from_rows(words, rows, owner, events):
             a, b = float(words[idx[0]]["start"]), float(words[idx[-1]]["end"])
             if t == "accent":
                 b = max(b, a + 0.5)
-        pop = events[k0].get("Pop", True) is not False if k0 is not None and 0 <= k0 < len(events) else True
+        pop = events[k0].get("Pop", True) is not False if k0 is not None and 0 <= k0 < len(events) else False
         out.append({"Start": round(a, 2), "End": round(b, 2), "Type": t, "Text": text,
                     "Colour": key[1] if t == "accent" else "white",
                     "Side": key[2] if t == "accent" else "right",
@@ -410,7 +410,7 @@ def line_rows(words, groups, rows, owner, events):
              "Show as": show, "Pop words": "", "Colour": None, "Side": None, "Hard zoom": False}
         if show == "Accent":
             acc = [events[k] for k in evs if events[k].get("Type") == "accent"]
-            r["Pop words"] = " / ".join(str(e.get("Text") or "") for e in acc)
+            r["Pop words"] = ", ".join(str(e.get("Text") or "") for e in acc)
             r["Colour"] = COLOUR_LABELS.get(acc[0].get("Colour"), "Main")
             r["Side"] = acc[0].get("Side") if acc[0].get("Side") in SIDES else "right"
             r["Hard zoom"] = bool(acc[0].get("Hard zoom"))
@@ -444,12 +444,9 @@ def apply_line_rows(words, groups, rows, owner, events, old_lines, new_lines):
         if show == "Caption" == cell(o["Show as"]) and t1.line_changed(o, n, ["Pop words", "Colour", "Side", "Hard zoom"]):
             show = "Accent"
         if show == "Accent":
-            phrases = t1.split_phrases(pop) or [t1.best_word(words, idx).lower()]
-            for ph in phrases:
-                sel = t1.phrase_words(words, idx, ph)
-                if not sel:
-                    sel = idx
-                    notes.append(f"“{ph}” isn't in the line, so it shows over the whole line.")
+            found, n2 = t1.pick_phrases(words, idx, pop if t1.split_punch(pop) else t1.best_word(words, idx).lower())
+            notes += n2
+            for ph, sel in found:
                 for j, i in enumerate(sel):
                     new_rows[i].update({"Show as": "Accent", "Colour": colour, "Side": side, "Hard zoom": zoom,
                                         "Text on screen": ph if j == 0 else ""})
@@ -461,7 +458,10 @@ def apply_line_rows(words, groups, rows, owner, events, old_lines, new_lines):
                                     "Text on screen": pop if j == 0 and show in ("Quote", "Video card") else ""})
                 new_owner[i] = marker
             marker -= 1
-    return events_from_rows(words, new_rows, new_owner, events), notes
+    out = events_from_rows(words, new_rows, new_owner, events)
+    t1.keep_pop(words, groups, out, old_lines, lambda g: t1.line_changed(old_lines[g], new_lines[g], LINE_EDIT),
+                lambda o: cell(o["Show as"]) == "Accent", is_accent)
+    return out, notes
 
 
 def _t2_grid(pid, rev, words, rows, owner, events, pal, store):
@@ -477,7 +477,7 @@ def _t2_grid(pid, rev, words, rows, owner, events, pal, store):
          "Show as": st.column_config.SelectboxColumn(options=SHOW, required=True),
          "Pop words": st.column_config.TextColumn(
              width="medium", help="Accent: the word(s) of this line that pop out, as they should appear (e.g. "
-                                  "'problem.'). Several: separate with /. Quote / Video card: the text shown "
+                                  "'problem.'). Several: separate with commas. Quote / Video card: the text shown "
                                   "(empty = the spoken line). Typing here on a caption line makes it an accent."),
          "Colour": st.column_config.SelectboxColumn(options=list(LABEL_TO_COLOUR), help="Accent colour (see the swatches)."),
          "Side": st.column_config.SelectboxColumn(options=SIDES, help="Accent: which side of the head."),
@@ -588,7 +588,7 @@ def step(project_dir, project, A):
                    "Changes are saved straight away and show in the live preview.")
         if c2.button("✨ Suggest for me", key=f"t2_sugg_{pid}", use_container_width=True,
                      help="Replace the plan with a suggestion."):
-            store(suggest_events(project, A, use_roman, total), "New suggestion made.")
+            store([{**e, "Pop": False} for e in suggest_events(project, A, use_roman, total)], "New suggestion made.")
         if c3.button("⌫ All captions", key=f"t2_clear_{pid}", use_container_width=True,
                      help="Every line back to a plain caption."):
             store([], "All lines are plain captions now.")

@@ -11,6 +11,7 @@ Kept in its own file on purpose: update.ps1 replaces app.py on every update but 
 file. app.py only needs a few lines to show it as step 5 (see the "Talking1 add-on" comments there).
 Set the environment variable REELSTUDIO_REMOTION_DIR if the Remotion project moves.
 """
+import difflib
 import hashlib
 import http.server
 import json
@@ -70,8 +71,14 @@ def remotion_problem():
     return None
 
 
+# What suits 9:16 reels: subtitle height and zoom at the end of each shot. The other shapes use DEFAULTS (and the
+# zoom of the chosen look).
+DEFAULTS_916 = dict(sub_line=0.70, push_to=1.2)
+
+
 def settings(project):
-    return {**DEFAULTS, **(project.get("talking1") or {})}
+    saved = project.get("talking1") or {}
+    return {**DEFAULTS, **(DEFAULTS_916 if saved.get("format") == "9:16" else {}), **saved}
 
 
 _SOURCE_LOCK = threading.Lock()
@@ -363,8 +370,20 @@ def line_groups(words):
     return [groups[k] for k in sorted(groups)]
 
 
-def split_phrases(text):
-    return [p.strip() for p in str(text or "").split("/") if p.strip()]
+def split_punch(text):
+    """Several pop-out words in one line, separated with a comma or / ('10,000' stays one)."""
+    return [p.strip() for p in re.split(r"/|,(?!\d)|(?<!\d),", str(text or "")) if p.strip()]
+
+
+def close_words(words, idx, phrase):
+    """The run of words that a slightly differently spelled phrase means ('TYAZO BANDO' -> 'tyazo bandho')."""
+    toks = [norm_word(t) for t in str(phrase).split() if norm_word(t)]
+    n, best, best_score = len(toks), [], 0.72
+    for s in range(len(idx) - n + 1 if n else 0):
+        sc = [difflib.SequenceMatcher(None, t, norm_word(words[i]["text"])).ratio() for t, i in zip(toks, idx[s:s + n])]
+        if min(sc) >= 0.6 and sum(sc) / n >= best_score + (1e-9 if best else 0):
+            best, best_score = idx[s:s + n], sum(sc) / n
+    return best
 
 
 def phrase_words(words, idx, phrase):
@@ -379,6 +398,34 @@ def phrase_words(words, idx, phrase):
             return idx[s:s + n]
     hits = [idx[j] for j, t in enumerate(lw) if t in toks]
     return [i for i in idx if hits[0] <= i <= hits[-1]] if hits else []
+
+
+def pick_phrases(words, idx, text):
+    """The typed pop-out words of a line -> ([(phrase, its words)], notes). Each pops on its own spoken word(s)."""
+    found, missed, used = [], [], set()
+    for ph in split_punch(text):
+        sel = close_words(words, idx, ph) or phrase_words(words, idx, ph)
+        if used & set(sel):  # e.g. the same word twice: take the next place it is said
+            rest = [i for i in idx if i > max(used)]
+            sel = close_words(words, rest, ph) or phrase_words(words, rest, ph)
+        if sel:
+            found.append((ph, sel))
+            used |= set(sel)
+        else:
+            missed.append(ph)
+    if missed and found:
+        return found, ["Left out, not found in the line: " + ", ".join(f"“{m}”" for m in missed) + "."]
+    if missed:
+        return [(text, idx)], [f"“{text}” isn't in the line, so it shows over the whole line."]
+    return found, []
+
+
+def keep_pop(words, groups, items, old_lines, changed, had, is_pop):
+    """New pop-out words start silent (Pop SFX unticked). A line that already had some keeps its tick."""
+    for g, o in enumerate(old_lines):
+        if changed(g) and had(o):
+            for k in _pop_items(words, groups, g, items, is_pop):
+                items[k]["Pop"] = bool(cell(o.get(POP_COL), False))
 
 
 def best_word(words, idx):
@@ -689,12 +736,12 @@ def pop_controls(pid, prefix, s, save, what="pop words"):
 
 # ------------------------------------------------------------------ per-line pop sound (grid column)
 POP_COL = "Pop SFX"
-POP_COL_HELP = "Play the pop sound on this line's pop words. Untick to keep this line silent."
+POP_COL_HELP = "Tick to play the pop sound on this line's pop words. New pop words start silent."
 
 
 def _pop_items(words, groups, g, items, is_pop):
     a = float(words[groups[g][0]]["start"]) - 0.01
-    b = float(words[groups[g][-1]]["end"])
+    b = float(words[groups[g][-1]]["end"]) - 0.02  # not the next line's first word, which can start right there
     return [k for k, it in enumerate(items) if is_pop(it) and a <= float(it["Start"]) <= b]
 
 
@@ -1119,7 +1166,7 @@ def t1_from_rows(words, rows, owner, bw_owner, punch, bw):
             a, b = float(punch[k]["Start"]), float(punch[k]["End"])
         else:
             a, b = float(words[idx[0]]["start"]), float(words[idx[-1]]["end"])
-        pop = punch[k0].get("Pop", True) is not False if k0 is not None and 0 <= k0 < len(punch) else True
+        pop = punch[k0].get("Pop", True) is not False if k0 is not None and 0 <= k0 < len(punch) else False
         new_punch.append({"Start": round(a, 2), "End": round(b, 2), "Text": text, "Colour": colour, "Cream word": cream,
                           "Pop": pop})
     new_bw = []
@@ -1147,7 +1194,7 @@ def t1_line_rows(words, groups, rows, owner, punch):
                 evs.append(owner[i])
         first = punch[evs[0]] if evs else None
         out.append({"Time": round(words[idx[0]]["start"], 2), "Line": " ".join(words[i]["text"] for i in idx),
-                    "Punch words": " / ".join(str(punch[k].get("Text") or "") for k in evs),
+                    "Punch words": ", ".join(str(punch[k].get("Text") or "") for k in evs),
                     "Colour": T1_COLOUR_LABELS.get(first.get("Colour"), "Main") if first else None,
                     "B&W": any(rows[i]["B&W"] for i in idx)})
     return out
@@ -1175,16 +1222,17 @@ def t1_apply_line_rows(words, groups, rows, owner, bw_owner, punch, bw, old_line
         if not text:  # a colour picked on a line without punch words: punch its strongest word
             w = best_word(words, idx)
             text = w.upper() if len(w) <= 9 else w
-        for ph in split_phrases(text):
-            sel = phrase_words(words, idx, ph)
-            if not sel:
-                sel = idx
-                notes.append(f"“{ph}” isn't in the line, so it shows over the whole line.")
+        found, n2 = pick_phrases(words, idx, text)
+        notes += n2
+        for ph, sel in found:
             for j, i in enumerate(sel):
                 new_rows[i].update({"Show as": "Punch word", "Colour": colour, "Text on screen": ph if j == 0 else ""})
                 new_owner[i] = marker
             marker -= 1
     p2, b2 = t1_from_rows(words, new_rows, new_owner, new_bw_owner, punch, bw)
+    keep_pop(words, groups, p2, old_lines,
+             lambda g: line_changed(old_lines[g], new_lines[g], ["Punch words", "Colour"]),
+             lambda o: bool(cell(o["Punch words"])), lambda it: True)
     return p2, b2, notes
 
 
@@ -1202,7 +1250,8 @@ def _t1_grid(pid, rev, words, rows, owner, bw_owner, punch, bw, pal, store):
          "Line": st.column_config.TextColumn(width="medium"),
          "Punch words": st.column_config.TextColumn(
              width="medium", help="The word(s) of this line shown big at eye level, as they should appear "
-                                  "(e.g. 'IRFAN JUNEJO'). Several: separate with /. Empty = only subtitles."),
+                                  "(e.g. 'IRFAN JUNEJO'). Several: separate with a comma (Quran, TYAZO BANDHO); "
+                                  "each pops when it is spoken. Empty = only subtitles."),
          "Colour": st.column_config.SelectboxColumn(options=list(T1_LABEL_TO_COLOUR),
                                                     help="Punch word colour (see the swatches)."),
          POP_COL: st.column_config.CheckboxColumn(help=POP_COL_HELP),
@@ -1229,13 +1278,15 @@ def step(project_dir, project, A):
     s = settings(project)
     if "look" not in s and s.get("palette"):
         save(look=next((n for n, lk in T1_LOOKS.items() if lk["palette"] == s["palette"]
-                        and abs(lk["push_to"] - float(s["push_to"])) < 1e-6), "Custom"))
+                        and (s["format"] == "9:16" or abs(lk["push_to"] - float(s["push_to"])) < 1e-6)), "Custom"))
         s = settings(project)
     # ---- 1. look
     with st.expander("1 · Look", expanded=True):
-        look_picker(pid, "t1", T1_LOOKS, s, save,
-                    help_text="Colours for punch words, subtitles and the end card, plus how strong the zoom is. "
-                              "Fine-tune them in More settings.")
+        tall = s["format"] == "9:16"  # on 9:16 a look only changes the colours; the zoom stays as set
+        looks = {n: {k: v for k, v in lk.items() if k != "push_to" or not tall} for n, lk in T1_LOOKS.items()}
+        look_picker(pid, "t1", looks, s, save,
+                    help_text="Colours for punch words, subtitles and the end card, plus how strong the zoom is (on 9:16 "
+                              "only the colours). Fine-tune them in More settings.")
         s = settings(project)
         pal = s.get("palette") or T1_PALETTES[DEFAULT_T1_PALETTE]
         st.markdown(swatch_html([pal["punch"], pal["red"], pal["cream"], pal["subs"], pal["endBg"]],
@@ -1248,8 +1299,14 @@ def step(project_dir, project, A):
         cur_fmt = next((k for k, v in FORMATS.items() if v == s["format"]), fmt_labels[0])
         fmt = FORMATS[st.radio("Output", fmt_labels, index=fmt_labels.index(cur_fmt), horizontal=True, key=f"t1_fmt_{pid}")]
         if fmt != s["format"]:
-            save(format=fmt)
-            s = settings(project)
+            if fmt == "9:16":  # the subtitle height and zoom that suit the new shape
+                save(format=fmt, **DEFAULTS_916)
+            elif s["format"] == "9:16":
+                save(format=fmt, sub_line=DEFAULTS["sub_line"],
+                     push_to=T1_LOOKS.get(s.get("look") or "Classic", DEFAULTS)["push_to"])
+            else:
+                save(format=fmt)
+            st.rerun()
 
         problem = remotion_problem()
         if problem:
@@ -1305,11 +1362,11 @@ def step(project_dir, project, A):
 
         c1, c2, c3 = st.columns([4, 1, 1])
         c1.caption("Every spoken word shows in the small subtitles unless it's a punch word (big, at eye level). "
-                   "In the grid, type a line's **Punch words**. "
+                   "In the grid, type a line's **Punch words** (several: separate with commas). "
                    "Changes are saved straight away and show in the live preview.")
         if c2.button("✨ Suggest for me", key=f"t1_sugg_{pid}", use_container_width=True,
                      help="Replace the punch words and B&W moments with a suggestion."):
-            p0 = suggest_punch(project, A, use_roman)
+            p0 = [{**p, "Pop": False} for p in suggest_punch(project, A, use_roman)]
             store(p0, suggest_bw(project, A, p0), "New suggestion made.")
         if c3.button("⌫ All subtitles", key=f"t1_clear_{pid}", use_container_width=True,
                      help="Remove every punch word and B&W moment: all lines back to plain subtitles."):
@@ -1336,7 +1393,7 @@ def step(project_dir, project, A):
             custom_colours(pid, "t1", T1_FIELDS, pal, save)
             a, b = st.columns(2)
             push = a.slider("Zoom at the end of each shot", 1.0, 2.0, float(s["push_to"]), 0.05,
-                            key=f"t1_push_{pid}_{st.session_state.get(f't1_rev_{pid}', 0)}",
+                            key=f"t1_push_{pid}_{s['format']}_{st.session_state.get(f't1_rev_{pid}', 0)}",
                             help="1.55 matches your Resolve zooms. 1.0 = no zoom.")
             speeds = list(ZOOM_SPEEDS)
             cur_speed = next((k for k, v in ZOOM_SPEEDS.items() if abs(v - float(s["push_rate"])) < 1e-6), "Gentle")
@@ -1349,10 +1406,10 @@ def step(project_dir, project, A):
             cta = a.text_input("End card text", s["end_cta"], key=f"t1_cta_{pid}", placeholder="Blank = no end card")
             eye = b.slider("Punch word height (put it on the eyes)", 0.15, 0.75, float(s["eye_line"]), 0.01,
                            key=f"t1_eye_{pid}", help="0.33 suits a square video, about 0.5 a 9:16 video.")
-            sub = b.slider("Subtitle height", 0.6, 0.95, float(s["sub_line"]), 0.01, key=f"t1_sub_{pid}")
+            sub = b.slider("Subtitle height", 0.6, 0.95, float(s["sub_line"]), 0.01, key=f"t1_sub_{pid}_{s['format']}")
             new = dict(push_to=push, end_cta=cta, eye_line=eye, sub_line=sub)
             if any(s[k] != v for k, v in new.items()):
-                if push != s["push_to"]:
+                if push != s["push_to"] and s["format"] != "9:16":
                     new["look"] = "Custom"
                 save(**new)
                 s = settings(project)
