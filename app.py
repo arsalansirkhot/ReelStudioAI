@@ -125,7 +125,17 @@ try:
     import outro_preset
 except Exception:
     outro_preset = None
-# Merge add-on: merge_preset.py, the very first step: join several clips into one video (a new project).
+# Extract-audio add-on: extract_audio_preset.py, the very first step: save a video's sound in the audio folder.
+try:
+    import extract_audio_preset
+except Exception:
+    extract_audio_preset = None
+# Add-audio add-on: addaudio_preset.py, the last step: a naat / song under the voice. Needs Outro and Extract audio.
+try:
+    import addaudio_preset
+except Exception:
+    addaudio_preset = None
+# Merge add-on: merge_preset.py, before Clean audio: join several clips into one video (a new project).
 try:
     import merge_preset
 except Exception:
@@ -150,11 +160,16 @@ if talking1_preset and visualhook_preset:
     STEPS.append("Visual hook")
 if talking1_preset and visualhook_preset and outro_preset:
     STEPS.append("Outro")
+if addaudio_preset:
+    STEPS.append("Add audio")
 if clean_audio_preset:  # Clean-audio add-on: first step, so every later step shifts by one
     STEPS.insert(0, "Clean audio")
     SUBS_IDX += 1
 if merge_preset:  # Merge add-on: before Clean audio
     STEPS.insert(0, "Merge clips")
+    SUBS_IDX += 1
+if extract_audio_preset:  # Extract-audio add-on: the first tab
+    STEPS.insert(0, "Extract Audio")
     SUBS_IDX += 1
 STEPS = [f"{i} · {name}" for i, name in enumerate(STEPS, 1)]
 VIDEO_TYPES = ["mp4", "mov", "m4v", "mkv"]
@@ -3004,12 +3019,19 @@ if talking1_preset and visualhook_preset:  # Visual hook add-on
     SECTIONS.append((lambda pdir_, pdata_: visualhook_preset.step(pdir_, pdata_, globals()), None))
 if talking1_preset and visualhook_preset and outro_preset:  # Outro add-on
     SECTIONS.append((lambda pdir_, pdata_: outro_preset.step(pdir_, pdata_, globals()), None))
+if addaudio_preset:  # Add-audio add-on: the last tab
+    SECTIONS.append((lambda pdir_, pdata_: addaudio_preset.step(pdir_, pdata_, globals()), None))
 if clean_audio_preset:  # Clean-audio add-on: first step, with its own export / continue buttons
     SECTIONS.insert(0, (lambda pdir_, pdata_: clean_audio_preset.step(pdir_, pdata_, globals()), None))
 MERGE_IDX = -1
 if merge_preset:  # Merge add-on: works without a project (it makes one)
     SECTIONS.insert(0, (None, None))
     MERGE_IDX = 0
+EXTRACT_IDX = -1
+if extract_audio_preset:  # Extract-audio add-on: works without a project, before Merge clips
+    SECTIONS.insert(0, (None, None))
+    EXTRACT_IDX = 0
+    MERGE_IDX += 1 if MERGE_IDX >= 0 else 0
 
 
 # ================================================================ main script
@@ -3078,6 +3100,9 @@ step = st.radio("Workflow", STEPS, horizontal=True, key="step", label_visibility
 idx = STEPS.index(step)
 if "merge_done" in st.session_state:
     st.success(st.session_state.pop("merge_done"))
+if idx == EXTRACT_IDX:
+    extract_audio_preset.step(globals())
+    st.stop()
 if idx == MERGE_IDX:
     merge_preset.step(globals(), idx)
     st.stop()

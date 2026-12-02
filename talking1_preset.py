@@ -26,7 +26,9 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
-REMOTION_DIR = Path(os.environ.get("REELSTUDIO_REMOTION_DIR", r"D:\ClaudeAIVideoEdit\remotion"))
+_OWN_REMOTION = Path(__file__).resolve().parent / "remotion"  # shared copies of the app carry it in their folder
+REMOTION_DIR = Path(os.environ.get("REELSTUDIO_REMOTION_DIR")
+                    or (_OWN_REMOTION if _OWN_REMOTION.exists() else r"D:\ClaudeAIVideoEdit\remotion"))
 COMPOSITION = "Talking1"
 SOURCE_NAME = "talking1_source.mp4"
 COLOURS = ["white", "red", "cream"]
@@ -65,7 +67,7 @@ def remotion_problem():
         return (f"The Remotion project was not found at {REMOTION_DIR}. Set the environment variable "
                 "REELSTUDIO_REMOTION_DIR to its folder and restart the app.")
     if not (REMOTION_DIR / "node_modules").exists():
-        return f"Remotion is not installed yet. Run 'npm install' in {REMOTION_DIR}."
+        return f"Remotion is not installed yet. Run 'npm install' in {REMOTION_DIR} (or setup.bat in a shared copy)."
     if not Path(node_path()).exists():
         return "Node.js was not found. Install Node.js and restart the app."
     return None
@@ -902,13 +904,16 @@ LIVE_ENTRY = r'''
 import React, { useEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import { Player, PlayerRef } from "@remotion/player";
+import { Audio } from "remotion";
 import { Poorvay } from "__SRC__/Poorvay";
 import { PunchWordEdit } from "__SRC__/PunchWordEdit";
 import { VisualHook } from "__SRC__/VisualHook";
 import { Finish } from "__SRC__/Finish";
 import { Talking3 } from "__SRC__/Talking3";
 
-const COMPS: Record<string, React.FC<any>> = { Template2: Poorvay, Template3: Poorvay, Talking1: PunchWordEdit, Talking3, VisualHook, Finish };
+// the Add audio tab: the video with the added audio (already at its final level) under it
+const FinishAudio: React.FC<any> = ({ bed, ...p }) => <><Finish {...p} />{bed ? <Audio src={bed} /> : null}</>;
+const COMPS: Record<string, React.FC<any>> = { Template2: Poorvay, Template3: Poorvay, Talking1: PunchWordEdit, Talking3, VisualHook, Finish, FinishAudio };
 type Opts = { comp: string; props: any; frames: number; w: number; h: number; seek?: number; seekId?: number };
 
 const Live: React.FC<{ o: Opts }> = ({ o }) => {

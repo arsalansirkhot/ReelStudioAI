@@ -156,7 +156,7 @@ def finished_videos(project_dir):
     vids = []
     for pat in SOURCES:
         for p in project_dir.glob(pat):
-            if not any(s in p.stem for s in SKIP) and p not in vids:
+            if not p.stem.endswith("_audio") and not any(s in p.stem for s in SKIP) and p not in vids:
                 vids.append(p)
     return sorted(vids, key=lambda p: p.stat().st_mtime, reverse=True)
 
