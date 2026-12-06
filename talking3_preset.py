@@ -18,8 +18,8 @@ import talking1_preset as t1
 
 KEY = "talking3"
 COMPOSITION = "Talking3"
-FORMATS = {"1:1 · Square": "1:1", "9:16 · Reels": "9:16", "16:9 · Landscape": "16:9", "Same as the video": "source"}
-DEFAULTS = dict(format="1:1", chunk=4, opening=2.0, text_line=0.45, size=1.0, lower=True, focus=0.4,
+FORMATS = {"9:16 · Reels": "9:16", "1:1 · Square": "1:1", "16:9 · Landscape": "16:9", "Same as the video": "source"}
+DEFAULTS = dict(format="9:16", chunk=4, opening=2.0, text_line=0.45, size=1.0, lower=True, focus=0.4,
                 romanize=t1.DEFAULTS.get("romanize", True), pop_on=True, pop_volume=0.5)
 SHOW = ["Caption", "Big word"]
 KIND_COLOURS = ["#5f6670", "#c99a06"]

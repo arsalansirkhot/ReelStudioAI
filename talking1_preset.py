@@ -32,8 +32,9 @@ REMOTION_DIR = Path(os.environ.get("REELSTUDIO_REMOTION_DIR")
 COMPOSITION = "Talking1"
 SOURCE_NAME = "talking1_source.mp4"
 COLOURS = ["white", "red", "cream"]
-FORMATS = {"1:1 · Square": "1:1", "9:16 · Reels": "9:16", "Same as the video": "source"}
-DEFAULTS = dict(format="1:1", push_to=1.55, eye_line=0.33, sub_line=0.86, end_cta="",
+FORMATS = {"9:16 · Reels": "9:16", "1:1 · Square": "1:1", "Same as the video": "source"}
+DEFAULTS = dict(format="9:16",  # every template starts as a 9:16 reel
+                push_to=1.55, eye_line=0.33, sub_line=0.86, end_cta="",
                 romanize=True, min_shot=1.0, push_rate=0.12, pop_on=True,
                 pop_volume=0.5)
 # Zoom speed limit (zoom added per second): short shots zoom in less instead of rushing to the full zoom.
@@ -80,7 +81,7 @@ DEFAULTS_916 = dict(sub_line=0.70, push_to=1.2)
 
 def settings(project):
     saved = project.get("talking1") or {}
-    return {**DEFAULTS, **(DEFAULTS_916 if saved.get("format") == "9:16" else {}), **saved}
+    return {**DEFAULTS, **(DEFAULTS_916 if saved.get("format", DEFAULTS["format"]) == "9:16" else {}), **saved}
 
 
 _SOURCE_LOCK = threading.Lock()

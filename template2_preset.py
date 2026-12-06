@@ -27,8 +27,8 @@ TYPE_TO_EVENT = {"accent": "accent", "quote": "quote", "blue screen": "blue", "c
                  "video card": "player"}
 COLOURS = ["white", "green", "blue"]
 SIDES = ["right", "left"]
-FORMATS = {"1:1 · Square": "1:1", "9:16 · Reels": "9:16", "16:9 · Wide": "16:9", "Same as the video": "source"}
-DEFAULTS = dict(format="1:1", punch=1.18, beat=1.6, hard_zoom=1.45, face_x=0.47, face_y=0.33, face_w=0.13,
+FORMATS = {"9:16 · Reels": "9:16", "1:1 · Square": "1:1", "16:9 · Wide": "16:9", "Same as the video": "source"}
+DEFAULTS = dict(format="9:16", punch=1.18, beat=1.6, hard_zoom=1.45, face_x=0.47, face_y=0.33, face_w=0.13,
                 romanize=True, min_shot=0.5, pop_on=True, pop_volume=0.5)
 EVENT_COLS = ["Start", "End", "Type", "Text", "Colour", "Side", "Hard zoom"]
 
