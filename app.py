@@ -755,10 +755,51 @@ def render_review(project_dir: Path, project: dict, plan=None, fx=0.5, fy=0.4, n
         last = "vz"
     stm.append(f"[{last}]format=yuv420p[vout]")
     out = project_dir / name
-    run_graph(["-i", str(project_dir / project["proxy_file"])], ";".join(stm),
-              ["-map", "[vout]", "-map", "[ac]", *PROXY_OUT, "-c:a", "aac", "-b:a", "128k",
-               "-movflags", "+faststart", str(out)], project_dir, project_dir / "graph_review.txt")
+    # One build of a file at a time, written to a temporary name and swapped in when finished. Before, a page
+    # rerun while FFmpeg was still writing started a second FFmpeg on the same file, and the two garbled it:
+    # sound and length were fine but the picture could not be decoded (black video in the live preview).
+    with file_lock(out):
+        tmp = project_dir / f"building_{uuid.uuid4().hex[:8]}_{name}"
+        try:
+            run_graph(["-i", str(project_dir / project["proxy_file"])], ";".join(stm),
+                      ["-map", "[vout]", "-map", "[ac]", *PROXY_OUT, "-c:a", "aac", "-b:a", "128k",
+                       "-movflags", "+faststart", str(tmp)], project_dir,
+                      project_dir / f"graph_{Path(name).stem}.txt")
+            replace_file(tmp, out)
+        finally:
+            tmp.unlink(missing_ok=True)
     return out
+
+
+@st.cache_resource
+def _file_locks():
+    import threading
+    return threading.Lock(), {}
+
+
+def file_lock(path):
+    """A lock per output file, shared by every page rerun and browser tab."""
+    guard, locks = _file_locks()
+    with guard:
+        return locks.setdefault(str(Path(path).resolve()), __import__("threading").Lock())
+
+
+def replace_file(tmp, out):
+    """Move a finished file into place. On Windows the target can be briefly open (a preview still reading
+    the old copy), so retry for a few seconds before giving up."""
+    for _ in range(40):
+        try:
+            os.replace(tmp, out)
+            return
+        except PermissionError:
+            time.sleep(0.25)
+    os.replace(tmp, out)
+
+
+def video_decodes(path):
+    """True when FFmpeg can decode the whole file without errors."""
+    r = subprocess.run([FFMPEG, "-v", "error", "-i", str(path), "-f", "null", "-"], capture_output=True, text=True)
+    return r.returncode == 0 and not r.stderr.strip()
 
 
 # ========================================================= fonts and subtitles

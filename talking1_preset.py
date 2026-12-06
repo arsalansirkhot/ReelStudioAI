@@ -1043,11 +1043,21 @@ def _live_component():
 
 def live_source(project_dir, project, A, prefix):
     """A small low-res copy of the cut (from the proxy) for the live preview."""
-    key = f"{project.get('keep_version', 0)}|{A['denoise_filter'](project)}"
+    # "v2": copies made before the safe write in render_review could be garbled (black picture); check them once
+    key = f"{project.get('keep_version', 0)}|{A['denoise_filter'](project)}|v2"
     out = project_dir / LIVE_SOURCE
     stamp = project_dir / "live_source_key.txt"
-    if not (out.exists() and stamp.exists() and stamp.read_text(encoding="utf-8") == key):
-        A["render_review"](project_dir, project, name=LIVE_SOURCE)
+    with A["file_lock"](stamp):
+        if out.exists() and stamp.exists() and stamp.read_text(encoding="utf-8") == key:
+            return out
+        stamp.unlink(missing_ok=True)
+        for attempt in range(2):
+            A["render_review"](project_dir, project, name=LIVE_SOURCE)
+            if A["video_decodes"](out):
+                break
+            if attempt:
+                raise RuntimeError("the small preview copy of your video did not come out cleanly; "
+                                   "reload the page to try again")
         stamp.write_text(key, encoding="utf-8")
     return out
 
