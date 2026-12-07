@@ -2825,7 +2825,7 @@ def step_transcript(project_dir, project):
     prof_names = list(PROFILES)
     profile = prof_col.radio("Language", prof_names, horizontal=True, key=f"tprof_{pid}",
                              index=prof_names.index(project.get("profile")) if project.get("profile") in PROFILES
-                             else prof_names.index("Hindi"),
+                             else prof_names.index("Kokni"),
                              help="\n\n".join(f"**{k}**: {v['description']}" for k, v in PROFILES.items()))
     # fixed: medium model on the GPU, language from the profile, no VAD (silence is already removed)
     model_size, device_choice, language_choice, use_vad = "medium", "Auto (GPU if available)", "Profile default", False
