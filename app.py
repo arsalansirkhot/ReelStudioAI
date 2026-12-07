@@ -1849,6 +1849,18 @@ def load_spellings():
         base = data["profiles"].setdefault(prof, _empty_base())
         for k, v in _empty_base().items():
             base.setdefault(k, v)
+    if not data.get("hindi_moved_to_kokni") and data.get("seeded"):
+        # 2026-12-07: every reel made before this was Kokni, even the ones saved with Hindi picked, so they all
+        # belong to the Kokni base. From now on only reels saved with Hindi picked teach the Hindi base.
+        hin, kok = data["profiles"]["Hindi"], data["profiles"]["Kokni"]
+        kok["projects"].update(hin["projects"])
+        for h, to in hin["manual"].items():
+            kok["manual"].setdefault(h, to)
+        kok["blocked_keys"] = sorted(set(kok["blocked_keys"]) | set(hin["blocked_keys"]))
+        kok["extra_words"] = "\n".join(x for x in (kok["extra_words"], hin["extra_words"]) if x.strip())
+        data["profiles"]["Hindi"] = _empty_base()
+        data["hindi_moved_to_kokni"] = True
+        save_spellings(data)
     return data
 
 
@@ -1911,7 +1923,7 @@ def _tokens(segments, use_words=False):
     return [t for s in segments for t in s.get("text", "").split()]
 
 
-def learn_project(project, data=None, keep_place=False):
+def learn_project(project, data=None, keep_place=False, default_place=None):
     """Remember this project's final transcript, and which heard words the user spelled differently."""
     own = data is None
     data = data or load_spellings()
@@ -1925,7 +1937,7 @@ def learn_project(project, data=None, keep_place=False):
         heard = _tokens(project["script_heard"], use_words=True)
     elif project.get("transcript_raw"):
         heard = _tokens(project["transcript_raw"], use_words=True)
-    target = project["profile"]
+    target = default_place or project["profile"]
     for prof in SPELL_PROFILES:  # a project lives only in one language's base
         if data["profiles"][prof]["projects"].pop(pid, None) is not None and keep_place:
             target = prof  # the user moved it there: keep it there when learning again
@@ -1946,9 +1958,11 @@ def learn_all_projects():
         if folder.is_dir() and pj.exists():
             p = load_json(pj, {})
             if p.get("transcript") and p.get("profile") in SPELL_PROFILES:
-                learn_project(p, data, keep_place=True)
+                # a reel not learned yet goes to Kokni: Hindi only learns from reels saved with Hindi picked
+                learn_project(p, data, keep_place=True, default_place="Kokni")
                 n += 1
     data["seeded"] = True
+    data["hindi_moved_to_kokni"] = True
     save_spellings(data)
     return n
 
