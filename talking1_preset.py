@@ -1234,7 +1234,7 @@ def t1_apply_line_rows(words, groups, rows, owner, bw_owner, punch, bw, old_line
         text = str(cell(n["Punch words"])).strip()
         if not text and not cell(n["Colour"]):
             continue  # punch words cleared: the line is plain subtitles
-        colour = cell(n["Colour"]) or "Main"
+        colour = cell(n["Colour"]) or "Colour 2"  # a pop word you pick starts in Colour 2
         if not text:  # a colour picked on a line without punch words: punch its strongest word
             w = best_word(words, idx)
             text = w.upper() if len(w) <= 9 else w
