@@ -1507,7 +1507,7 @@ def script_ok(text, language):
 
 
 def transcribe(wav_path, profile, model_size, device_choice, custom_prompt, language_choice, use_vad,
-               max_chunks=None, task="transcribe"):
+               max_chunks=None, task="transcribe", vocab=""):
     cfg = PROFILES[profile]
     lang_setting = LANGUAGE_CHOICES.get(language_choice) or cfg["language"]
     language = None if lang_setting == "auto" else lang_setting
@@ -1528,7 +1528,8 @@ def transcribe(wav_path, profile, model_size, device_choice, custom_prompt, lang
             model = WhisperModel(model_size, device=device, compute_type=compute_type)
             segments, tail, detected, prob = [], "", None, None
             for a0, b0 in chunks:
-                prompt = (base_prompt + " " + tail).strip()[-700:]
+                # the user's own words go first, so if the hint is too long they are what gets shortened
+                prompt = ((vocab + ". " if vocab else "") + base_prompt + " " + tail).strip()[-950:]
                 kwargs = dict(language=language, task=task, beam_size=5, initial_prompt=prompt, word_timestamps=True,
                               condition_on_previous_text=False, temperature=[0.0, 0.2, 0.4],
                               compression_ratio_threshold=2.4, log_prob_threshold=-1.0, no_speech_threshold=0.6,
@@ -1580,7 +1581,7 @@ def transcribe(wav_path, profile, model_size, device_choice, custom_prompt, lang
                                   "text": text, "words": words, "low": bool(low)})
                 segments += added
                 good = [x["text"] for x in added if not x["low"]]
-                tail = " ".join(good[-2:])[-250:] if good else ""
+                tail = " ".join(good[-2:])[-200:] if good else ""
                 if detected is None:
                     detected, prob = info.language, float(info.language_probability)
             return segments, {
@@ -1815,6 +1816,329 @@ def align_script(script_text, heard_segments, total=None):
                          "words": words, "low": matched / len(line) < 0.34 and len(line) >= 2})
         pos += len(line)
     return segments, {"script_words": len(tokens), "matched": len(pairs), "heard_words": len(heard)}
+
+
+# ============================================================ my spellings
+SPELLINGS_FILE = APP_DIR / "my_spellings.json"
+SPELL_PROFILES = ("Kokni", "Hindi")  # English videos are left alone
+_EDGE = re.compile(r"^[^\wऀ-ॿ]+|[^\wऀ-ॿ]+$")
+
+
+def _core(tok):
+    """A word without the punctuation around it, plus that punctuation: ('na', '', ',') for 'na,'."""
+    core = _EDGE.sub("", tok)
+    if not core:
+        return "", tok, ""
+    i = tok.find(core)
+    return core, tok[:i], tok[i + len(core):]
+
+
+def _key(tok):
+    return unicodedata.normalize("NFC", _core(tok)[0].lower())
+
+
+def _empty_base():
+    return {"projects": {}, "manual": {}, "blocked_keys": [], "extra_words": ""}
+
+
+def load_spellings():
+    """{'seeded': bool, 'profiles': {'Kokni': base, 'Hindi': base}}: a separate learning base for each language."""
+    data = load_json(SPELLINGS_FILE, {}) if SPELLINGS_FILE.exists() else {}
+    data.setdefault("profiles", {})
+    for prof in SPELL_PROFILES:
+        base = data["profiles"].setdefault(prof, _empty_base())
+        for k, v in _empty_base().items():
+            base.setdefault(k, v)
+    return data
+
+
+def save_spellings(data):
+    tmp = SPELLINGS_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(tmp, SPELLINGS_FILE)
+
+
+def spelling_pairs(heard_tokens, final_tokens):
+    """Which heard word (or two) became which final word(s). Returns {'heard\\tfinal': count}; heard == final means kept."""
+    hk = [_key(t) for t in heard_tokens]
+    fk = [_key(t) for t in final_tokens]
+    fc = [_core(t)[0] for t in final_tokens]
+    hf = [match_forms(k) for k in hk]
+    ff = [match_forms(k) for k in fk]
+    pairs = align_tokens(ff, hf, threshold=0.5)  # {final index: heard index}
+    used_f, used_h = set(pairs), set(pairs.values())
+    out = {}
+
+    def add(h, f):
+        if h and f:
+            out[h + "\t" + f] = out.get(h + "\t" + f, 0) + 1
+
+    for i in sorted(pairs):
+        j = pairs[i]
+        if not hk[j] or not fk[i]:
+            continue
+        h_idx, f_idx = [j], [i]
+        best = word_sim(hf[j], ff[i])
+        if best < 0.95:  # Whisper often joins or splits words: 'jannatmada' for 'jannat manda'
+            for fi in ([i + 1] if i + 1 < len(fk) and i + 1 not in used_f else []) + \
+                      ([i - 1] if i > 0 and i - 1 not in used_f else []):
+                cand = sorted(f_idx + [fi])
+                s = word_sim(hf[j], match_forms("".join(fk[x] for x in cand)))
+                if s > best + 0.05:
+                    best, f_idx = s, cand
+            for hj in ([j + 1] if j + 1 < len(hk) and j + 1 not in used_h else []) + \
+                      ([j - 1] if j > 0 and j - 1 not in used_h else []):
+                cand = sorted(h_idx + [hj])
+                s = word_sim(match_forms("".join(hk[x] for x in cand)), ff[i])
+                if s > best + 0.05:
+                    best, h_idx = s, cand
+        used_f.update(f_idx)
+        used_h.update(h_idx)
+        h = " ".join(hk[x] for x in h_idx)
+        f = " ".join(fc[x] for x in f_idx)
+        if h == f.lower():
+            add(h, h)  # kept as heard
+        else:
+            add(h, f)
+    return out
+
+
+def _tokens(segments, use_words=False):
+    if use_words:
+        toks = [w["word"].strip() for s in segments for w in (s.get("words") or []) if w.get("word", "").strip()]
+        if toks:
+            return toks
+    return [t for s in segments for t in s.get("text", "").split()]
+
+
+def learn_project(project, data=None, keep_place=False):
+    """Remember this project's final transcript, and which heard words the user spelled differently."""
+    own = data is None
+    data = data or load_spellings()
+    segs = project.get("transcript") or []
+    pid = project.get("project_id") or project.get("name")
+    if not segs or not pid or project.get("profile") not in SPELL_PROFILES:
+        return data
+    final = _tokens(segs)
+    heard = None
+    if project.get("text_source") == "script" and project.get("script_heard"):
+        heard = _tokens(project["script_heard"], use_words=True)
+    elif project.get("transcript_raw"):
+        heard = _tokens(project["transcript_raw"], use_words=True)
+    target = project["profile"]
+    for prof in SPELL_PROFILES:  # a project lives only in one language's base
+        if data["profiles"][prof]["projects"].pop(pid, None) is not None and keep_place:
+            target = prof  # the user moved it there: keep it there when learning again
+    data["profiles"][target]["projects"][pid] = {"name": project.get("name", pid),
+                             "text": " ".join(s["text"] for s in segs),
+                             "pairs": spelling_pairs(heard, final) if heard else {},
+                             "saved": time.strftime("%Y-%m-%d %H:%M")}
+    if own:
+        save_spellings(data)
+    return data
+
+
+def learn_all_projects():
+    data = load_spellings()
+    n = 0
+    for folder in sorted(PROJECTS_DIR.iterdir()):
+        pj = folder / "project.json"
+        if folder.is_dir() and pj.exists():
+            p = load_json(pj, {})
+            if p.get("transcript") and p.get("profile") in SPELL_PROFILES:
+                learn_project(p, data, keep_place=True)
+                n += 1
+    data["seeded"] = True
+    save_spellings(data)
+    return n
+
+
+def spelling_fixes(data):
+    """{heard: {'to': spelling, 'n': times corrected, 'kept': times left as heard, 'manual': bool}} that are in use.
+    `data` is one language's base. A heard word the user often writes that way themselves is not changed."""
+    changed, kept, uses = {}, {}, {}
+    for p in data["projects"].values():
+        for t in p.get("text", "").split():
+            k = _key(t)
+            uses[k] = uses.get(k, 0) + 1
+    for p in data["projects"].values():
+        for k, n in p.get("pairs", {}).items():
+            h, f = k.split("\t", 1)
+            if h == f.lower():
+                kept[h] = kept.get(h, 0) + n
+            else:
+                changed.setdefault(h, {})
+                changed[h][f] = changed[h].get(f, 0) + n
+    blocked = set(data.get("blocked_keys", []))
+    fixes = {}
+    for h, tos in changed.items():
+        if h in blocked:
+            continue
+        to, n = max(tos.items(), key=lambda x: x[1])
+        if n > kept.get(h, 0) and 2 * n > uses.get(h, 0):
+            fixes[h] = {"to": to, "n": n, "kept": kept.get(h, 0), "manual": False}
+    for h, to in data.get("manual", {}).items():
+        fixes[h] = {"to": to, "n": 0, "kept": 0, "manual": True}
+    return fixes
+
+
+def _respell(src_core, target):
+    if target[:1].islower() and src_core[:1].isupper():
+        return target[:1].upper() + target[1:]
+    return target
+
+
+def apply_spellings(segments, fixes):
+    """Put the user's spellings into a fresh transcript. Word timings are kept. Returns (segments, words changed)."""
+    if not fixes:
+        return segments, 0
+    longest = max(len(h.split()) for h in fixes)
+    changed, out = 0, []
+    for seg in segments:
+        words = [dict(w) for w in (seg.get("words") or []) if w.get("word", "").strip()]
+        if not words:
+            words = spread_words(seg["text"], seg["start"], seg["end"])
+            for w in words:
+                w.pop("estimated", None)
+        new, i, hit = [], 0, False
+        while i < len(words):
+            for size in range(min(longest, len(words) - i), 0, -1):
+                group = words[i:i + size]
+                key = " ".join(_key(w["word"]) for w in group)
+                if key in fixes:
+                    first, last = _core(group[0]["word"].strip()), _core(group[-1]["word"].strip())
+                    parts = _respell(first[0], fixes[key]["to"]).split()
+                    a, b = group[0]["start"], group[-1]["end"]
+                    weights = [max(1, len(p)) for p in parts]
+                    cur = a
+                    for x, p in enumerate(parts):
+                        nxt = b if x == len(parts) - 1 else cur + (b - a) * weights[x] / sum(weights)
+                        txt = (first[1] if x == 0 else "") + p + (last[2] if x == len(parts) - 1 else "")
+                        new.append({"start": round(cur, 3), "end": round(nxt, 3), "word": " " + txt})
+                        cur = nxt
+                    i += size
+                    changed += 1
+                    hit = True
+                    break
+            else:
+                new.append(words[i])
+                i += 1
+        if hit:
+            seg = dict(seg, words=new, text=" ".join(w["word"].strip() for w in new))
+        out.append(seg)
+    return out, changed
+
+
+def spelling_prompt(data, fixes, limit=260):
+    """Words for Whisper's hint: the extra words, the user's corrected spellings, then their most used words."""
+    seen, words = set(), []
+
+    def push(w):
+        w = _core(w)[0]
+        if w and w.lower() not in seen and len(w) > 1:
+            seen.add(w.lower())
+            words.append(w)
+
+    for w in re.split(r"[,\n]+", data.get("extra_words", "")):
+        push(w.strip())
+    for f in sorted(fixes.values(), key=lambda x: (not x["manual"], -x["n"])):
+        for w in f["to"].split():
+            push(w)
+    docs = {}
+    forms = {}
+    for p in data["projects"].values():
+        for t in set(p.get("text", "").split()):
+            c = _core(t)[0]
+            if len(c) >= 4 and not c.isdigit():
+                docs[c.lower()] = docs.get(c.lower(), 0) + 1
+                forms.setdefault(c.lower(), {}).setdefault(c, 0)
+                forms[c.lower()][c] += 1
+    for k, n in sorted(docs.items(), key=lambda x: -x[1]):
+        if n < 2:
+            break
+        push(max(forms[k].items(), key=lambda x: x[1])[0])
+    text = ""
+    for w in words:
+        if len(text) + len(w) + 2 > limit:
+            break
+        text = (text + ", " + w) if text else w
+    return text
+
+
+def spellings_panel(profile):
+    """View, edit and clear the learning base of one language (Kokni and Hindi each have their own)."""
+    whole = load_spellings()
+    data = whole["profiles"][profile]
+    fixes = spelling_fixes(data)
+    n_proj = len(data["projects"])
+    with st.expander(f"📖 My {profile} spellings: {n_proj} transcripts saved, {len(fixes)} word fixes",
+                     expanded=False):
+        st.caption(f"Saved on this laptop only, in {SPELLINGS_FILE.name} in the app folder (never uploaded). "
+                   f"Kokni and Hindi each learn separately; this is the {profile} one. Every time you press 'Save "
+                   "transcript corrections' or make captions from your script, the final words are saved here. New "
+                   f"{profile} transcriptions then use your words as hints, and the fixes below are applied "
+                   "automatically.")
+        rows = [{"Whisper writes": h, "Change to": f["to"],
+                 "Learned from": "you typed it" if f["manual"] else f"{f['n']} correction(s)"}
+                for h, f in sorted(fixes.items(), key=lambda x: (not x[1]["manual"], -x[1]["n"], x[0]))]
+        st.markdown("**Word fixes** (edit, add a row, or delete a row to stop a fix)")
+        ed = st.data_editor(pd.DataFrame(rows, columns=["Whisper writes", "Change to", "Learned from"]),
+                            num_rows="dynamic", use_container_width=True, hide_index=True, height=260,
+                            disabled=["Learned from"],
+                            key=f"spell_ed_{profile}_{zlib.crc32(json.dumps(rows).encode())}")
+        extra = st.text_area("Words I always want spelled my way (comma or one per line)",
+                             value=data.get("extra_words", ""), height=80, key=f"spell_extra_{profile}",
+                             help="These go into Whisper's hint first. Names and religious words are good here, "
+                                  "for example: sallallahu alaihi wasallam, radiyallahu anhu, Quran.")
+        c1, c2, c3 = st.columns(3)
+        if c1.button("Save my spellings", type="primary", key=f"spell_save_{profile}"):
+            manual, keep = dict(data.get("manual", {})), set()
+            for _, r in ed.iterrows():
+                h = "" if pd.isna(r["Whisper writes"]) else " ".join(str(r["Whisper writes"]).split())
+                to = "" if pd.isna(r["Change to"]) else " ".join(str(r["Change to"]).split())
+                h = " ".join(_key(t) for t in h.split())
+                if not h or not to:
+                    continue
+                keep.add(h)
+                if h not in fixes or fixes[h]["to"] != to or fixes[h]["manual"]:
+                    manual[h] = to
+            blocked = set(data.get("blocked_keys", []))
+            for h in fixes:
+                if h not in keep:
+                    manual.pop(h, None)
+                    blocked.add(h)
+            data.update(manual=manual, blocked_keys=sorted(blocked - set(manual)), extra_words=extra.strip())
+            save_spellings(whole)
+            st.success("Saved.")
+            st.rerun()
+        if c2.button("Learn again from all my projects", key=f"spell_relearn_{profile}",
+                     help="Reads the final transcript of every Kokni and Hindi project in the projects folder."):
+            n = learn_all_projects()
+            st.success(f"Learned from {n} project(s).")
+            st.rerun()
+        sure = c3.checkbox(f"Yes, forget my {profile} spellings", key=f"spell_sure_{profile}")
+        if c3.button(f"Clear {profile} spellings", disabled=not sure, key=f"spell_clear_{profile}"):
+            whole["profiles"][profile] = _empty_base()
+            save_spellings(whole)
+            st.session_state.pop(f"spell_sure_{profile}", None)
+            st.rerun()
+        hint = spelling_prompt(data, fixes)
+        if hint:
+            st.caption("Hint words Whisper gets: " + hint)
+        if data["projects"]:
+            names = sorted(data["projects"].values(), key=lambda p: p.get("saved", ""), reverse=True)
+            st.caption("Saved transcripts: " + ", ".join(p["name"] for p in names))
+            other = [x for x in SPELL_PROFILES if x != profile][0]
+            m1, m2 = st.columns([3, 1])
+            pick = m1.multiselect(f"Reels here that are really {other} (they move to the {other} spellings)",
+                                  sorted(data["projects"], key=lambda k: data["projects"][k]["name"].lower()),
+                                  format_func=lambda k: data["projects"][k]["name"], key=f"spell_mv_{profile}")
+            if m2.button(f"Move to {other}", disabled=not pick, key=f"spell_mvgo_{profile}"):
+                for k in pick:
+                    whole["profiles"][other]["projects"][k] = data["projects"].pop(k)
+                save_spellings(whole)
+                st.session_state.pop(f"spell_mv_{profile}", None)
+                st.rerun()
 
 
 def render_cut_audio(project_dir: Path, project: dict):
@@ -2492,6 +2816,21 @@ def step_transcript(project_dir, project):
     # fixed: medium model on the GPU, language from the profile, no VAD (silence is already removed)
     model_size, device_choice, language_choice, use_vad = "medium", "Auto (GPU if available)", "Profile default", False
     custom_prompt = project.get("custom_prompt", "")
+    spell = load_spellings()
+    if not spell.get("seeded"):  # first time: learn from every project already made
+        try:
+            n = learn_all_projects()
+            st.toast(f"Learned your spellings from {n} earlier project(s).")
+        except Exception as exc:
+            st.warning(f"Could not read the earlier projects for spellings: {exc}")
+        spell = load_spellings()
+    base = spell["profiles"].get(profile)
+    fixes = spelling_fixes(base) if base else {}
+    vocab = spelling_prompt(base, fixes) if base else ""
+    if base:
+        spellings_panel(profile)
+    if st.session_state.get("spell_msg"):
+        st.success(st.session_state.pop("spell_msg"))
     use_script = source == sources[1]
     script_text = ""
     if use_script:
@@ -2522,7 +2861,7 @@ def step_transcript(project_dir, project):
                     with st.spinner("Listening to the audio to find when each word is spoken..."):
                         wav = render_cut_audio(project_dir, project)
                         heard, info = transcribe(wav, profile, model_size, device_choice, custom_prompt,
-                                                 language_choice, use_vad)
+                                                 language_choice, use_vad, vocab=vocab)
                 _, total = _offsets(keep)
                 segments, stats = align_script(script_text, heard, total)
                 project.update(profile=profile, custom_prompt=custom_prompt, transcript=segments,
@@ -2531,7 +2870,9 @@ def step_transcript(project_dir, project):
                                script_heard_info=info, transcript_keep_version=project.get("keep_version", 0),
                                status="Captions from script – review required")
                 project.pop("english_segments", None)
+                project.pop("transcript_raw", None)
                 save_project(project_dir, project)
+                learn_project(project)  # the script's spellings go into My spellings
                 write_text_exports(project_dir, segments)
                 st.rerun()
             except Exception as exc:
@@ -2540,9 +2881,11 @@ def step_transcript(project_dir, project):
         try:
             with st.spinner("Preparing audio and transcribing..."):
                 wav = render_cut_audio(project_dir, project)
-                segments, info = transcribe(wav, profile, model_size, device_choice, custom_prompt,
-                                            language_choice, use_vad)
-            project.update(profile=profile, custom_prompt=custom_prompt, transcript=segments,
+                raw, info = transcribe(wav, profile, model_size, device_choice, custom_prompt,
+                                       language_choice, use_vad, vocab=vocab)
+            segments, n_fixed = apply_spellings(raw, fixes)
+            info["spelling_fixes"] = n_fixed
+            project.update(profile=profile, custom_prompt=custom_prompt, transcript=segments, transcript_raw=raw,
                            transcript_info=info, transcript_keep_version=project.get("keep_version", 0),
                            text_source="transcribe", status="Transcribed – review required")
             project.pop("english_segments", None)
@@ -2556,7 +2899,8 @@ def step_transcript(project_dir, project):
             with st.spinner("Testing the first 25 seconds..."):
                 wav = render_cut_audio(project_dir, project)
                 t_segs, t_info = transcribe(wav, profile, model_size, device_choice, custom_prompt,
-                                            language_choice, use_vad, max_chunks=1)
+                                            language_choice, use_vad, max_chunks=1, vocab=vocab)
+                t_segs, _n = apply_spellings(t_segs, fixes)
             st.session_state[f"ttest_{pid}"] = {"lang": t_info.get("detected_language"),
                                                 "device": t_info.get("device_used"),
                                                 "lines": [s["text"] for s in t_segs]}
@@ -2586,7 +2930,9 @@ def step_transcript(project_dir, project):
         if low_n:
             st.warning(f"{low_n} line(s) could not be found in the audio (marked in the Check column). Watch them "
                        "and fix the times, or remove lines that are not spoken.")
-    elif low_n:
+    if info.get("spelling_fixes") and not sc:
+        st.info(f"{info['spelling_fixes']} word(s) were changed to your spellings (from My spellings).")
+    if not sc and low_n:
         st.warning(f"{low_n} line(s) look unreliable (marked in the Check column). Listen to them and correct the "
                    "text, or pick another language (Kokni / Hindi / English) and transcribe again.")
     _, total = _offsets(keep)
@@ -2617,7 +2963,11 @@ def step_transcript(project_dir, project):
             project.pop("english_segments", None)
             save_project(project_dir, project)
             write_text_exports(project_dir, cleaned)
-            st.success("Saved. Word timings were preserved.")
+            try:
+                learn_project(project)
+                st.session_state["spell_msg"] = "Saved, and your spellings were added to My spellings."
+            except Exception as exc:
+                st.warning(f"Saved, but My spellings could not be updated: {exc}")
             st.rerun()
     d1, d2 = st.columns(2)
     for col, fname in ((d1, "transcript.srt"), (d2, "transcript.txt")):

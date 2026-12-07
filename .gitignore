@@ -8,6 +8,8 @@ fonts_export/
 sfx/
 settings.json
 my_style.json
+my_spellings.json
+my_spellings.tmp
 github_token.txt
 installed_version.txt
 run_windows.bat.new
