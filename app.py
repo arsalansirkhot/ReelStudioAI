@@ -2043,6 +2043,169 @@ def apply_spellings(segments, fixes):
     return out, changed
 
 
+# ================================================== Devanagari -> Roman letters
+# Whisper sometimes writes a Hindi or Kokni line in Devanagari even though the hint asks for Roman letters.
+# Every caption should be in Roman letters, so those words are spelled out: first the way the user spells that
+# word in My spellings, then a list of common words, then simple Hinglish rules.
+_DEV_RE = re.compile(r"[ऀ-ॿ]")
+HINGLISH_WORDS = {
+    "है": "hai", "हैं": "hain", "में": "mein", "मैं": "main", "नहीं": "nahi", "नही": "nahi", "हूँ": "hu", "हूं": "hu",
+    "हो": "ho", "तो": "to", "क्या": "kya", "कि": "ki", "की": "ki", "के": "ke", "का": "ka", "को": "ko", "से": "se",
+    "पे": "pe", "पर": "par", "और": "aur", "भी": "bhi", "यह": "yeh", "ये": "ye", "वो": "wo", "वह": "woh",
+    "कुछ": "kuch", "बहुत": "bahut", "अपना": "apna", "अपने": "apne", "अपनी": "apni", "थोड़ा": "thoda",
+    "थोड़ी": "thodi", "थोड़े": "thode", "तोड़ा": "thoda", "सा": "sa", "सी": "si", "था": "tha", "थी": "thi", "थे": "the",
+    "एक": "ek", "मेरे": "mere", "मेरा": "mera", "मेरी": "meri", "मुझे": "mujhe", "मुझको": "mujhko", "तुम": "tum",
+    "आप": "aap", "हम": "hum", "क्यों": "kyu", "क्यूँ": "kyu", "कैसे": "kaise", "कैसा": "kaisa", "जब": "jab",
+    "तब": "tab", "अब": "ab", "सब": "sab", "लोग": "log", "बात": "baat", "कर": "kar", "करके": "karke",
+    "करना": "karna", "करते": "karte", "करता": "karta", "जाता": "jata", "जाती": "jati", "जाते": "jate",
+    "होता": "hota", "होती": "hoti", "होते": "hote", "वक्त": "waqt", "वक़्त": "waqt", "समय": "samay", "लिए": "liye",
+    "साथ": "saath", "फिर": "phir", "यार": "yaar", "चलो": "chalo", "अच्छा": "accha", "ना": "na", "हाँ": "haan",
+    "हां": "haan", "मतलब": "matlab", "लेकिन": "lekin", "बस": "bas", "ही": "hi", "जो": "jo",
+    "वाला": "wala", "वाली": "wali", "वाले": "wale", "रहा": "raha", "रही": "rahi", "रहे": "rahe", "गया": "gaya",
+    "गई": "gayi", "दिया": "diya", "लिया": "liya", "कामों": "kaamo", "काम": "kaam", "रिफ्रेश": "refresh",
+    "वीडियो": "video", "वीडियोज": "videos", "क्रिएटिव": "creative", "क्रेटिफ": "creative",
+}
+_R_CONS = dict(DEV_CONS, **{"व": "w", "फ": "ph", "ड़": "d", "ढ़": "dh"})
+_R_NUKTA = dict(DEV_NUKTA, **{"ड": "d", "ढ": "dh"})
+_R_DIGITS = str.maketrans("०१२३४५६७८९।॥", "0123456789..")
+
+
+def roman_rules(word):
+    """Hinglish spelling of one Devanagari word by rule: 'apna', 'karke', 'gawata'."""
+    units, i, n = [], 0, len(word)  # [consonant, vowel, is_inherent]
+    while i < n:
+        ch = word[i]
+        if ch in _R_CONS:
+            c = _R_CONS[ch]
+            if i + 1 < n and word[i + 1] == "़":
+                c = _R_NUKTA.get(ch, c)
+                i += 1
+            nxt = word[i + 1] if i + 1 < n else ""
+            if nxt in DEV_MATRAS:
+                units.append([c, DEV_MATRAS[nxt], False])
+                i += 1
+            elif nxt == "्":
+                units.append([c, "", False])
+                i += 1
+            else:
+                units.append([c, "a", True])
+        elif ch in DEV_VOWELS:
+            units.append(["", DEV_VOWELS[ch], False])
+        elif ch in DEV_MATRAS:
+            units.append(["", DEV_MATRAS[ch], False])
+        elif ch in "ंँ":
+            if units:
+                units[-1][1] += "N"
+            else:
+                units.append(["", "N", False])
+        elif ch == "ः":
+            units.append(["", "h", False])
+        elif ch != "़":
+            units.append([ch, "", False])
+        i += 1
+    if not units:
+        return ""
+    # the inherent 'a' is not said at the end of a word, nor between two sounded syllables (apana -> apna)
+    if units[-1][2] and len(units) > 1:
+        units[-1][1] = ""
+    for k in range(1, len(units) - 1):
+        if units[k][2] and units[k - 1][1] and units[k + 1][0] and units[k + 1][1]:
+            units[k][1] = ""
+    last = len(units) - 1
+    out = []
+    for k, (c, v, _inh) in enumerate(units):
+        nasal = v.endswith("N")
+        v = v.rstrip("N")
+        if c == "w" and v.startswith(("i", "e")):
+            c = "v"
+        if k == last:
+            v = {"aa": "a", "ee": "i", "oo": "u"}.get(v, v)
+        elif k > 0 and v == "aa":
+            v = "a"
+        elif v == "oo":
+            v = "u"
+        if nasal:
+            nxt = units[k + 1][0] if k < last else ""
+            v += "m" if nxt[:1] in ("p", "b") else ("" if k == last and v in ("u", "o") else "n")
+        out.append(c + v)
+    s = "".join(out)
+    return s.replace("ph", "f") if s.endswith("ph") else s
+
+
+def roman_lookup(profile):
+    """{match forms: the user's own most used spelling}, from their Roman-letter transcripts in My spellings."""
+    try:
+        data = load_spellings()
+    except Exception:
+        return {}
+    counts = {}
+    for prof in SPELL_PROFILES:
+        weight = 3 if prof == profile else 1  # this language's base counts more
+        for p in data["profiles"][prof]["projects"].values():
+            for t in p.get("text", "").split():
+                w = _core(t)[0]
+                if not w or _DEV_RE.search(w) or not w.isascii() or not w.isalpha():
+                    continue
+                f = match_forms(w)
+                if f[1]:
+                    counts.setdefault(f, {})
+                    counts[f][w.lower()] = counts[f].get(w.lower(), 0) + weight
+        for h, to in data["profiles"][prof].get("manual", {}).items():
+            if _DEV_RE.search(h) and " " not in h and not _DEV_RE.search(to):
+                counts.setdefault(("dev", h), {})[to] = 1000
+    return {f: max(c.items(), key=lambda x: x[1])[0] for f, c in counts.items()}
+
+
+def roman_word(word, lookup):
+    w = unicodedata.normalize("NFC", word).translate(_R_DIGITS)
+    if not _DEV_RE.search(w):
+        return w
+    if ("dev", w) in lookup:
+        return lookup[("dev", w)]
+    f = match_forms(w)
+    if f[1] and len(f[1]) > 1 and f in lookup:
+        return lookup[f]
+    return HINGLISH_WORDS.get(w) or roman_rules(w)
+
+
+def romanize_text(text, lookup):
+    out = []
+    for tok in text.split():
+        core, pre, post = _core(tok)
+        if core and _DEV_RE.search(core):
+            out.append(pre.translate(_R_DIGITS) + roman_word(core, lookup) + post.translate(_R_DIGITS))
+        else:
+            out.append(tok.translate(_R_DIGITS) if _DEV_RE.search(tok) else tok)
+    return " ".join(out)
+
+
+def romanize_segments(segments, profile, lookup=None):
+    """Every Devanagari word put into Roman letters, words' timings kept. Returns (segments, lines changed)."""
+    if not any(_DEV_RE.search(s.get("text", "")) for s in segments):
+        return segments, 0
+    lookup = roman_lookup(profile) if lookup is None else lookup
+    out, changed = [], 0
+    for seg in segments:
+        if not _DEV_RE.search(seg.get("text", "")):
+            out.append(seg)
+            continue
+        cap = bool(_DEV_RE.match(seg["text"].strip()[:1]))  # a line that began in Devanagari gets a capital
+        text = romanize_text(seg["text"], lookup)
+        new = dict(seg, text=text[:1].upper() + text[1:] if cap else text)
+        if seg.get("words"):
+            words = [dict(w, word=(" " if w.get("word", "").startswith(" ") else "")
+                          + romanize_text(w.get("word", ""), lookup)) for w in seg["words"]]
+            for w in words:
+                if cap and w["word"].strip():
+                    w["word"] = w["word"].replace(w["word"].strip(), w["word"].strip()[:1].upper()
+                                                  + w["word"].strip()[1:], 1)
+                    break
+            new["words"] = words
+        out.append(new)
+        changed += 1
+    return out, changed
+
+
 def spelling_prompt(data, fixes, limit=260):
     """Words for Whisper's hint: the extra words, the user's corrected spellings, then their most used words."""
     seen, words = set(), []
@@ -2898,7 +3061,8 @@ def step_transcript(project_dir, project):
                 raw, info = transcribe(wav, profile, model_size, device_choice, custom_prompt,
                                        language_choice, use_vad, vocab=vocab)
             segments, n_fixed = apply_spellings(raw, fixes)
-            info["spelling_fixes"] = n_fixed
+            segments, n_roman = romanize_segments(segments, profile)  # any Devanagari line -> Roman letters
+            info["spelling_fixes"], info["romanized_lines"] = n_fixed, n_roman
             project.update(profile=profile, custom_prompt=custom_prompt, transcript=segments, transcript_raw=raw,
                            transcript_info=info, transcript_keep_version=project.get("keep_version", 0),
                            text_source="transcribe", status="Transcribed – review required")
@@ -2915,6 +3079,7 @@ def step_transcript(project_dir, project):
                 t_segs, t_info = transcribe(wav, profile, model_size, device_choice, custom_prompt,
                                             language_choice, use_vad, max_chunks=1, vocab=vocab)
                 t_segs, _n = apply_spellings(t_segs, fixes)
+                t_segs, _n = romanize_segments(t_segs, profile)
             st.session_state[f"ttest_{pid}"] = {"lang": t_info.get("detected_language"),
                                                 "device": t_info.get("device_used"),
                                                 "lines": [s["text"] for s in t_segs]}
@@ -2971,6 +3136,17 @@ def step_transcript(project_dir, project):
                            "Text": st.column_config.TextColumn(width="large")},
             key=f"editor_{pid}_{project.get('transcript_keep_version')}_"
                 f"{zlib.crc32(json.dumps([[s['start'], s['text']] for s in segs]).encode('utf-8'))}")
+        if any(_DEV_RE.search(s.get("text", "")) for s in segs) and st.button(
+                "Change Devanagari lines to Roman letters",
+                help="Spells out every Devanagari word in Roman letters, using your spellings from My spellings "
+                     "where it knows the word. Check the changed lines, then save."):
+            fixed, n_roman = romanize_segments(segs, project.get("profile", "Hindi"))
+            project["transcript"] = fixed
+            project.pop("english_segments", None)
+            save_project(project_dir, project)
+            write_text_exports(project_dir, fixed)
+            st.session_state["spell_msg"] = f"{n_roman} line(s) changed to Roman letters. Check them, then save."
+            st.rerun()
         if st.button("Save transcript corrections", type="primary"):
             cleaned = rebuild_segments(edited, segs)
             project["transcript"] = cleaned
