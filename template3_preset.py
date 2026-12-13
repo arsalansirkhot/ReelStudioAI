@@ -23,8 +23,7 @@ import template2_preset as t2
 
 COMPOSITION = "Template3"
 KEY = "template3"
-DEFAULTS = dict(t2.DEFAULTS, card_colour="Cream", click_on=True, click_volume=0.5, broll_fade=False,
-                broll_smooth=False)
+DEFAULTS = dict(t2.DEFAULTS, card_colour="Cream", click_on=True, click_volume=0.5, card_size=1.2)
 BROLL_DIR = "broll"
 CLIP_TYPES = ["mp4", "mov", "m4v", "webm", "mkv"]
 IMAGE_TYPES = ["jpg", "jpeg", "png", "webp", "bmp"]
@@ -43,9 +42,11 @@ CARD_COLOURS = {
 }
 MODES = ["Card", "Full"]
 BROLL_KIND = "B-roll"
-T3_COLS = ["Time", "Line", "Length", "Show as", "Pop words", "B-roll", "As", "Start at", "Colour", "Side", "Hard zoom",
+T3_COLS = ["Time", "Line", "Length", "Show as", "Pop words", "B-roll", "As", "Start at", "Fade in", "Smooth", "Colour", "Side",
+           "Hard zoom",
            "Pop SFX"]
-BROLL_EDIT = ["B-roll", "As", "Start at"]
+BROLL_EDIT = ["B-roll", "As", "Start at", "Fade in", "Smooth"]
+FLAG_COLS = {"Fade in": "fade", "Smooth": "smooth"}  # per B-roll item, ticked per line
 
 
 def settings(project):
@@ -249,19 +250,41 @@ def line_info(words, groups):
              "text": " ".join(words[i]["text"] for i in g)} for g in groups]
 
 
-def broll_rows(lines, brolls):
-    """B-roll / As / Start at for every line, from the saved B-roll items."""
+def item_of_lines(lines, brolls):
+    """Index of the saved B-roll item over each line (None: no B-roll)."""
     out = []
     for ln in lines:
         mid = (ln["start"] + ln["end"]) / 2
-        b = next((b for b in brolls if b["start"] - 0.01 <= mid < b["end"]), None)
-        if not b:
-            out.append({"B-roll": None, "As": None, "Start at": None})
+        out.append(next((k for k, b in enumerate(brolls) if b["start"] - 0.01 <= mid < b["end"]), None))
+    return out
+
+
+def broll_rows(lines, brolls):
+    """B-roll / As / Start at / Fade in / Smooth for every line, from the saved B-roll items."""
+    out = []
+    for ln, k in zip(lines, item_of_lines(lines, brolls)):
+        if k is None:
+            out.append({"B-roll": None, "As": None, "Start at": None, "Fade in": False, "Smooth": False})
             continue
+        b = brolls[k]
         first = next(x for x in lines if b["start"] - 0.01 <= (x["start"] + x["end"]) / 2 < b["end"])
         out.append({"B-roll": b["clip"], "As": "Full" if b["mode"] == "full" else "Card",
-                    "Start at": float(b.get("from") or 0.0) if first is ln and b.get("from") else None})
+                    "Start at": float(b.get("from") or 0.0) if first is ln and b.get("from") else None,
+                    "Fade in": bool(b.get("fade")), "Smooth": bool(b.get("smooth"))})
     return out
+
+
+def spread_flags(lines, brolls, table, recs):
+    """A Fade in / Smooth tick changed on one line applies to every line of the same B-roll (they share it)."""
+    owner = item_of_lines(lines, brolls)
+    for col in FLAG_COLS:
+        for i, (r, old) in enumerate(zip(recs, table)):
+            new = bool(t1.cell(r.get(col), False))
+            if new == bool(old.get(col)) or owner[i] is None:
+                continue
+            for j, o in enumerate(owner):
+                if o == owner[i]:
+                    recs[j][col] = new
 
 
 def brolls_from_rows(lines, recs, clip_ids, total, unknown=None):
@@ -281,12 +304,15 @@ def brolls_from_rows(lines, recs, clip_ids, total, unknown=None):
         mode = "full" if cell(r.get("As")) == "Full" else "card"
         start_at = cell(r.get("Start at"), None)
         start_at = None if start_at in ("", None) else max(0.0, float(start_at))
+        flags = {key: bool(cell(r.get(col), False)) for col, key in FLAG_COLS.items()}
         if items and items[-1]["clip"] == clip and items[-1]["mode"] == mode and items[-1]["_g"] == g - 1 \
                 and start_at is None:
             items[-1]["_g"] = g
+            for key, v in flags.items():
+                items[-1][key] = items[-1].get(key, False) or v
             continue
         items.append({"clip": clip, "mode": mode, "from": start_at or 0.0,
-                      "start": 0.0 if g == 0 else round(lines[g]["start"], 3), "_g": g})
+                      "start": 0.0 if g == 0 else round(lines[g]["start"], 3), "_g": g, **flags})
     for it in items:
         nxt = it.pop("_g") + 1
         it["end"] = round(lines[nxt]["start"], 3) if nxt < len(lines) else round(total, 3)
@@ -316,7 +342,9 @@ def expand_item(b, clips):
         last = k == len(ids) - 1 or length <= 0 or t + length >= end - FRAME
         seg_end = end if last else round(t + length, 3)
         out.append({"start": round(t, 3), "end": round(seg_end, 3), "src": c["file"], "from": frm, "dur": dur,
-                    "aspect": float(c["aspect"]), "mode": b["mode"]})
+                    "aspect": float(c["aspect"]), "mode": b["mode"], "_smooth": bool(b.get("smooth"))})
+        if k == 0 and b.get("fade"):
+            out[-1]["fadeIn"] = True
         if last:
             break
         t = seg_end
@@ -328,12 +356,14 @@ BRIDGE = 1.5  # s: as in the Remotion composition, clips of the same look this c
 
 
 def smooth(brolls):
-    """Smooth transitions: each clip followed straight away by another runs BLEND s longer and the next one
-    cross-fades in over it; the last clip of a run fades out over BLEND s after its line ends, so the B-roll
-    still covers its whole line and the talking video fades back in."""
+    """Smooth transitions, for clips from a line with Smooth ticked (`_smooth`): a clip followed straight away by
+    another runs BLEND s longer and the next one cross-fades in over it; the last clip of a run fades out over
+    BLEND s after its line ends, so the B-roll still covers its whole line and the talking video fades back in."""
     out = [dict(b) for b in brolls]
     for k, b in enumerate(out):
         nxt = out[k + 1] if k + 1 < len(out) else None
+        if not b.get("_smooth"):
+            continue
         if nxt and nxt["start"] - b["end"] <= 0.05:
             b["end"] = round(b["end"] + BLEND, 3)
             nxt["xfade"] = True
@@ -362,10 +392,13 @@ def build_props(project_dir, project, A, src):
              "format": s["format"], "face": {"x": float(s["face_x"]), "y": float(s["face_y"]), "w": float(s["face_w"])},
              "punch": float(s["punch"]), "beat": float(s["beat"]), "palette": palette(s),
              "lines": line_info(words, groups), "brolls": sorted(brolls, key=lambda b: b["start"]),
-             "brollFade": bool(s.get("broll_fade", False))}
-    if s.get("broll_smooth") and props["brolls"]:
+             }
+    props["cardScale"] = float(s.get("card_size", 1.2))
+    if any(b.get("_smooth") for b in props["brolls"]):
         props["brolls"] = smooth(props["brolls"])
         props["brollBlend"] = BLEND
+    for b in props["brolls"]:
+        b.pop("_smooth", None)
     if t2.FRAMES.get(s.get("frame_name") or "As designed"):
         props["frame"] = t2.FRAMES[s["frame_name"]]
     if s.get("full_subs", True):
@@ -450,6 +483,12 @@ def _grid(pid, rev, words, groups, lines, rows, owner, events, brolls, clip_ids,
              format="%.1f", min_value=0.0, step=0.5,
              help="Seconds into the clip to start from (empty = its start). With several clips: into the first one. "
                   "On a later line it restarts the clip there."),
+         "Fade in": st.column_config.CheckboxColumn(
+             help="B-roll: fades in over a few frames (your video shows through for a moment). "
+                  "Off: it covers your video from the first frame."),
+         "Smooth": st.column_config.CheckboxColumn(
+             help="B-roll: its clips cross-fade into each other and into the next line's clip (0.3 s), and when the "
+                  "B-roll ends it fades out into your video after the line. Off: hard cuts."),
          "Colour": st.column_config.SelectboxColumn(options=list(t2.LABEL_TO_COLOUR), help="Accent colour."),
          "Side": st.column_config.SelectboxColumn(options=t2.SIDES, help="Accent: which side of the head."),
          "Hard zoom": st.column_config.CheckboxColumn(help="Accent or quote: a strong punch-in."),
@@ -469,6 +508,7 @@ def _grid(pid, rev, words, groups, lines, rows, owner, events, brolls, clip_ids,
         for r, old in zip(recs, table):  # a clip picked without 'As': a card
             if t1.cell(r.get("B-roll")) and not t1.cell(r.get("As")):
                 r["As"] = "Card"
+        spread_flags(lines, brolls, table, recs)
         unknown = []
         new_brolls = brolls_from_rows(lines, recs, clip_ids, total, unknown)
         if unknown:
@@ -505,6 +545,12 @@ def step(project_dir, project, A):
             save(frame_name=fr, look="Custom")
             st.session_state[f"t3_rev_{pid}"] = st.session_state.get(f"t3_rev_{pid}", 0) + 1
             st.rerun()
+        csz = st.slider("Card clip size", 0.8, 1.5, float(s.get("card_size", 1.2)), 0.05, key=f"t3_csize_{pid}",
+                        help="Size of the B-roll clip on a card (1.0 = the original size, 1.2 = the new default). "
+                             "It never grows past the screen edge or onto the line under it.")
+        if abs(csz - float(s.get("card_size", 1.2))) > 1e-6:
+            save(card_size=csz)
+            s = settings(project)
         pal = palette(s)
         st.markdown(t1.swatch_html([pal["text"], pal["accent2"], pal["accent3"], pal["cardBg"], pal["cardText"]],
                                    ["Main", "Colour 2", "Colour 3", "Card", "Card text"]), unsafe_allow_html=True)
@@ -537,18 +583,8 @@ def step(project_dir, project, A):
         if con != bool(s.get("click_on", True)) or abs(cvol - float(s.get("click_volume", 0.5))) > 1e-6:
             save(click_on=con, click_volume=cvol)
             s = settings(project)
-        fade = st.checkbox("Fade B-roll in", value=bool(s.get("broll_fade", False)), key=f"t3_fade_{pid}",
-                           help="Off: the B-roll covers your video from its very first frame. On: it fades in over "
-                                "a few frames, so your video shows through for a moment.")
-        if fade != bool(s.get("broll_fade", False)):
-            save(broll_fade=fade)
-            s = settings(project)
-        sm = st.checkbox("Smooth B-roll transitions", value=bool(s.get("broll_smooth", False)), key=f"t3_smooth_{pid}",
-                         help="Clips in a row cross-fade into each other (0.3 s) instead of a hard cut, and the "
-                              "last clip fades out into your video after its line ends.")
-        if sm != bool(s.get("broll_smooth", False)):
-            save(broll_smooth=sm)
-            s = settings(project)
+        st.caption("Fade in and Smooth transitions are set per line: tick them in the **Fade in** and **Smooth** "
+                   "columns of the grid in 3 · Words and B-roll.")
         s = settings(project)
         note = st.session_state.pop(f"t3_note_{pid}", None)
         if note:
