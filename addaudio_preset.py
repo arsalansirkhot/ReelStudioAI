@@ -13,6 +13,7 @@ import hashlib
 import re
 import subprocess
 import tempfile
+import time
 import wave
 from pathlib import Path
 
@@ -169,8 +170,29 @@ def add_audio(A, video, audio, under, start=0.0, repeat=True):
         write_wav(wav, mix)
         A["run_ffmpeg"](["-i", str(video), "-i", str(wav), "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy",
                          "-c:a", "aac", "-b:a", "320k", "-movflags", "+faststart", str(part)])
-        part.replace(out)
+        out = _put(part, out)
     return out
+
+
+def _put(part, out):
+    """Move the new file into place. On Windows the old one can't be replaced while it is open (a video player,
+    the Explorer preview): try again for a few seconds, then save it under a new name next to it instead."""
+    for _ in range(6):
+        try:
+            part.replace(out)
+            return out
+        except PermissionError:
+            time.sleep(0.5)
+    for n in range(2, 100):
+        alt = out.with_name(f"{out.stem}_{n}{out.suffix}")
+        try:
+            part.replace(alt)
+            st.session_state["aa_renamed"] = (f"{out.name} is open in another program (a video player?), so it "
+                                              f"couldn't be replaced. The new video is saved as {alt.name}.")
+            return alt
+        except PermissionError:
+            continue
+    raise PermissionError(f"Couldn't save the video: {out.name} is open in another program. Close it and try again.")
 
 
 # ------------------------------------------------------------------ the step (UI)
@@ -298,6 +320,7 @@ def step(project_dir, project, A):
             "audio."))
         if st.button("Add the audio", type="primary", key=f"aa_go_{pid}", disabled=not name):
             st.session_state.pop(f"aa_out_{pid}", None)
+            st.session_state.pop("aa_renamed", None)
             try:
                 video = project_dir / out_name
                 if todo:
@@ -315,6 +338,9 @@ def step(project_dir, project, A):
             v, dl = st.columns([1, 1])
             v.video(data)
             dl.success(f"Done: {out.name}")
+            renamed = st.session_state.get("aa_renamed")
+            if renamed:
+                dl.warning(renamed)
             dl.caption(f"With {res[1]} ({res[2]}). Saved in: {out.parent}")
             dl.download_button("Download video", data, file_name=A["download_name"](project, out.name),
                                key=f"aa_dl_{pid}")
