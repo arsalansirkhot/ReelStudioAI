@@ -343,6 +343,8 @@ def expand_item(b, clips):
         seg_end = end if last else round(t + length, 3)
         out.append({"start": round(t, 3), "end": round(seg_end, 3), "src": c["file"], "from": frm, "dur": dur,
                     "aspect": float(c["aspect"]), "mode": b["mode"], "_smooth": bool(b.get("smooth"))})
+        if c.get("image"):
+            out[-1]["kb"] = "in"  # photos zoom slowly; directions alternate in build_props
         if k == 0 and b.get("fade"):
             out[-1]["fadeIn"] = True
         if last:
@@ -397,8 +399,13 @@ def build_props(project_dir, project, A, src):
     if any(b.get("_smooth") for b in props["brolls"]):
         props["brolls"] = smooth(props["brolls"])
         props["brollBlend"] = BLEND
+    prev = None
     for b in props["brolls"]:
         b.pop("_smooth", None)
+        if b.get("kb"):  # back-to-back photos: zoom in, then out, then in...
+            follows = prev is not None and prev.get("kb") and b["start"] - prev["end"] <= 0.05
+            b["kb"] = ("out" if prev["kb"] == "in" else "in") if follows else "in"
+        prev = b
     if t2.FRAMES.get(s.get("frame_name") or "As designed"):
         props["frame"] = t2.FRAMES[s["frame_name"]]
     if s.get("full_subs", True):
