@@ -23,7 +23,8 @@ import template2_preset as t2
 
 COMPOSITION = "Template3"
 KEY = "template3"
-DEFAULTS = dict(t2.DEFAULTS, card_colour="Cream", click_on=True, click_volume=0.5, broll_fade=False)
+DEFAULTS = dict(t2.DEFAULTS, card_colour="Cream", click_on=True, click_volume=0.5, broll_fade=False,
+                broll_smooth=False)
 BROLL_DIR = "broll"
 CLIP_TYPES = ["mp4", "mov", "m4v", "webm", "mkv"]
 IMAGE_TYPES = ["jpg", "jpeg", "png", "webp", "bmp"]
@@ -322,6 +323,30 @@ def expand_item(b, clips):
     return out
 
 
+BLEND = 0.3  # s: smooth transitions (cross-fade between clips, fade out at the end)
+BRIDGE = 1.5  # s: as in the Remotion composition, clips of the same look this close are joined (held)
+
+
+def smooth(brolls):
+    """Smooth transitions: each clip followed straight away by another runs BLEND s longer and the next one
+    cross-fades in over it; the last clip of a run fades out over BLEND s after its line ends, so the B-roll
+    still covers its whole line and the talking video fades back in."""
+    out = [dict(b) for b in brolls]
+    for k, b in enumerate(out):
+        nxt = out[k + 1] if k + 1 < len(out) else None
+        if nxt and nxt["start"] - b["end"] <= 0.05:
+            b["end"] = round(b["end"] + BLEND, 3)
+            nxt["xfade"] = True
+        elif nxt and nxt["mode"] == b["mode"] and nxt["start"] - b["end"] < BRIDGE:
+            continue  # held until the next clip (Remotion joins them): nothing to fade
+        else:
+            room = (nxt["start"] - 0.05 - b["end"]) if nxt else BLEND
+            if room > 2 / 30:
+                b["end"] = round(b["end"] + min(BLEND, room), 3)
+                b["fadeOut"] = True
+    return out
+
+
 def build_props(project_dir, project, A, src):
     s = settings(project)
     words = t2.spoken_words(project, A, s["romanize"])
@@ -338,6 +363,9 @@ def build_props(project_dir, project, A, src):
              "punch": float(s["punch"]), "beat": float(s["beat"]), "palette": palette(s),
              "lines": line_info(words, groups), "brolls": sorted(brolls, key=lambda b: b["start"]),
              "brollFade": bool(s.get("broll_fade", False))}
+    if s.get("broll_smooth") and props["brolls"]:
+        props["brolls"] = smooth(props["brolls"])
+        props["brollBlend"] = BLEND
     if t2.FRAMES.get(s.get("frame_name") or "As designed"):
         props["frame"] = t2.FRAMES[s["frame_name"]]
     if s.get("full_subs", True):
@@ -592,6 +620,12 @@ def step(project_dir, project, A):
                                 "a few frames, so your video shows through for a moment.")
         if fade != bool(s.get("broll_fade", False)):
             save(broll_fade=fade)
+            s = settings(project)
+        sm = st.checkbox("Smooth B-roll transitions", value=bool(s.get("broll_smooth", False)), key=f"t3_smooth_{pid}",
+                         help="Clips in a row cross-fade into each other (0.3 s) instead of a hard cut, and the "
+                              "last clip fades out into your video after its line ends.")
+        if sm != bool(s.get("broll_smooth", False)):
+            save(broll_smooth=sm)
             s = settings(project)
         t1.full_subs_control(pid, "t3", s, save, "While an accent word is up, the whole spoken line shows at the "
                                                  "bottom. The rest of the time the small captions stay beside your "
