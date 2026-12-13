@@ -528,6 +528,28 @@ def step(project_dir, project, A):
     with st.expander("2 · B-roll clips", expanded=True):
         clip_library(project_dir, project, A, pid)
         s = settings(project)
+        st.markdown("**How B-roll comes and goes**")
+        a, b = st.columns([1, 2])
+        con = a.checkbox("🖱 Click sound when a B-roll clip appears", value=bool(s.get("click_on", True)),
+                         key=f"t3_clickon_{pid}", help="A mouse click each time a B-roll clip comes on screen.")
+        cvol = b.slider("Click volume", 0.1, 1.0, float(s.get("click_volume", 0.5)), 0.05, key=f"t3_clickvol_{pid}",
+                        disabled=not con)
+        if con != bool(s.get("click_on", True)) or abs(cvol - float(s.get("click_volume", 0.5))) > 1e-6:
+            save(click_on=con, click_volume=cvol)
+            s = settings(project)
+        fade = st.checkbox("Fade B-roll in", value=bool(s.get("broll_fade", False)), key=f"t3_fade_{pid}",
+                           help="Off: the B-roll covers your video from its very first frame. On: it fades in over "
+                                "a few frames, so your video shows through for a moment.")
+        if fade != bool(s.get("broll_fade", False)):
+            save(broll_fade=fade)
+            s = settings(project)
+        sm = st.checkbox("Smooth B-roll transitions", value=bool(s.get("broll_smooth", False)), key=f"t3_smooth_{pid}",
+                         help="Clips in a row cross-fade into each other (0.3 s) instead of a hard cut, and the "
+                              "last clip fades out into your video after its line ends.")
+        if sm != bool(s.get("broll_smooth", False)):
+            save(broll_smooth=sm)
+            s = settings(project)
+        s = settings(project)
         note = st.session_state.pop(f"t3_note_{pid}", None)
         if note:
             st.toast(note.lstrip("⚠ "), icon="⚠️" if note.startswith("⚠") else "✅")
@@ -607,26 +629,6 @@ def step(project_dir, project, A):
         # ---- more settings
         t1.pop_controls(pid, "t3", s, save, "accent words")
         s = settings(project)
-        a, b = st.columns([1, 2])
-        con = a.checkbox("🖱 Click sound when a B-roll clip appears", value=bool(s.get("click_on", True)),
-                         key=f"t3_clickon_{pid}", help="A mouse click each time a B-roll clip comes on screen.")
-        cvol = b.slider("Click volume", 0.1, 1.0, float(s.get("click_volume", 0.5)), 0.05, key=f"t3_clickvol_{pid}",
-                        disabled=not con)
-        if con != bool(s.get("click_on", True)) or abs(cvol - float(s.get("click_volume", 0.5))) > 1e-6:
-            save(click_on=con, click_volume=cvol)
-            s = settings(project)
-        fade = st.checkbox("Fade B-roll in", value=bool(s.get("broll_fade", False)), key=f"t3_fade_{pid}",
-                           help="Off: the B-roll covers your video from its very first frame. On: it fades in over "
-                                "a few frames, so your video shows through for a moment.")
-        if fade != bool(s.get("broll_fade", False)):
-            save(broll_fade=fade)
-            s = settings(project)
-        sm = st.checkbox("Smooth B-roll transitions", value=bool(s.get("broll_smooth", False)), key=f"t3_smooth_{pid}",
-                         help="Clips in a row cross-fade into each other (0.3 s) instead of a hard cut, and the "
-                              "last clip fades out into your video after its line ends.")
-        if sm != bool(s.get("broll_smooth", False)):
-            save(broll_smooth=sm)
-            s = settings(project)
         t1.full_subs_control(pid, "t3", s, save, "While an accent word is up, the whole spoken line shows at the "
                                                  "bottom. The rest of the time the small captions stay beside your "
                                                  "head (B-roll keeps its own line). Off = like the reference.")
