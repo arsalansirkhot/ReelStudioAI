@@ -39,7 +39,7 @@ CARD_COLOURS = {
 }
 MODES = ["Card", "Full"]
 BROLL_KIND = "B-roll"
-T3_COLS = ["Time", "Line", "Show as", "Pop words", "B-roll", "As", "Start at", "Colour", "Side", "Hard zoom",
+T3_COLS = ["Time", "Line", "Length", "Show as", "Pop words", "B-roll", "As", "Start at", "Colour", "Side", "Hard zoom",
            "Pop SFX"]
 BROLL_EDIT = ["B-roll", "As", "Start at"]
 
@@ -376,12 +376,19 @@ def _grid(pid, rev, words, groups, lines, rows, owner, events, brolls, clip_ids,
                                ["Main", "Colour 2", "Colour 3", "Card"]), unsafe_allow_html=True)
     text_rows = t2.with_pop_col(words, groups, t2.line_rows(words, groups, rows, owner, events), events)
     b_rows = broll_rows(lines, brolls)
-    table = [{**a, **b} for a, b in zip(text_rows, b_rows)]
+    # how long a B-roll on this line stays up: from the line's start (0 for the first) to the next line's start
+    starts = [0.0] + [ln["start"] for ln in lines[1:]] + [total]
+    lens = [{"Length": round(max(0.0, starts[i + 1] - starts[i]), 2)} for i in range(len(lines))]
+    table = [{**a, **ln, **b} for a, b, ln in zip(text_rows, b_rows, lens)]
     df = pd.DataFrame(table, columns=T3_COLS)
     edited = t1.grid_editor(
         df, f"t3_grid_{pid}_{rev}",
         {"Time": st.column_config.NumberColumn(format="%.2f", width="small"),
          "Line": st.column_config.TextColumn(width="medium"),
+         "Length": st.column_config.NumberColumn(
+             format="%.2f s", width="small",
+             help="How long a B-roll on this line stays up (to the next line). Several lines with the same clip(s) "
+                  "add up."),
          "Show as": st.column_config.SelectboxColumn(options=t2.SHOW, required=True),
          "Pop words": st.column_config.TextColumn(
              help="Accent: the word(s) of this line that pop out (several: separate with commas). Quote / Video card: "
@@ -402,7 +409,7 @@ def _grid(pid, rev, words, groups, lines, rows, owner, events, brolls, clip_ids,
          "Side": st.column_config.SelectboxColumn(options=t2.SIDES, help="Accent: which side of the head."),
          "Hard zoom": st.column_config.CheckboxColumn(help="Accent or quote: a strong punch-in."),
          t1.POP_COL: st.column_config.CheckboxColumn(help=t1.POP_COL_HELP)},
-        disabled=["Time", "Line"])
+        disabled=["Time", "Line", "Length"])
     if not t1.grid_changed(edited, df, t2.LINE_EDIT + BROLL_EDIT + [t1.POP_COL]):
         return
     recs = edited.to_dict("records")
