@@ -3,7 +3,9 @@
 The voice-over video goes through the usual steps (clean audio, remove pauses, remove repeats, transcribe
 in step 4). Here it gets Template 2's text animations, and muted B-roll clips can be placed over any
 caption line: on a coloured card with the spoken line under it, or full screen with the line at the
-bottom. A clip shorter than its lines freezes on its last frame.
+bottom. A clip shorter than its lines freezes on its last frame. Several clips can go on one line
+("B1, B2, B3"): they play one after another from the line's start; the last one is cut to fit, or holds
+its last frame if the clips run out early.
 
 Rendered with the Remotion composition "Template3" (the Template 2 / Poorvay component with `brolls` and
 `lines`), in D:\\ClaudeAIVideoEdit\\remotion. Reuses template2_preset (text plan) and talking1_preset
@@ -89,10 +91,31 @@ def add_clip(project_dir, project, A, upload):
     return cid
 
 
+def parse_clips(value):
+    """'B1, b2 3' -> ['B1', 'B2', 'B3'] (commas or spaces between clips; a bare number means B<number>)."""
+    out = []
+    for tok in str(value or "").replace(";", ",").replace(" ", ",").split(","):
+        tok = tok.strip().upper()
+        if not tok:
+            continue
+        if tok.isdigit():
+            tok = f"B{int(tok)}"
+        out.append(tok)
+    return out
+
+
+def clip_text(ids):
+    return ", ".join(ids)
+
+
 def remove_clip(project_dir, project, A, cid):
     s = settings(project)
     clips = [c for c in s.get("clips") or [] if c["id"] != cid]
-    brolls = [b for b in s.get("brolls") or [] if b["clip"] != cid]
+    brolls = []
+    for b in s.get("brolls") or []:
+        left = [x for x in parse_clips(b["clip"]) if x != cid]
+        if left:
+            brolls.append({**b, "clip": clip_text(left)})
     for ext in ("mp4", "jpg"):
         (project_dir / BROLL_DIR / f"{cid}.{ext}").unlink(missing_ok=True)
     save_settings(project_dir, project, A, clips=clips, brolls=brolls)
@@ -153,14 +176,19 @@ def broll_rows(lines, brolls):
     return out
 
 
-def brolls_from_rows(lines, recs, clip_ids, total):
-    """Neighbouring lines with the same clip and look become one item, so the clip keeps playing.
-    A 'Start at' on a later line starts a new item there."""
+def brolls_from_rows(lines, recs, clip_ids, total, unknown=None):
+    """Neighbouring lines with the same clip(s) and look become one item, so the clip keeps playing.
+    A 'Start at' on a later line starts a new item there. A cell can name several clips ("B1, B2"):
+    they play one after another inside the item (see expand_item). Clip names not in the library are
+    left out and listed in `unknown`."""
     cell = t1.cell
     items = []
     for g, r in enumerate(recs):
-        clip = cell(r.get("B-roll"))
-        if not clip or clip not in clip_ids:
+        ids = parse_clips(cell(r.get("B-roll")))
+        if unknown is not None:
+            unknown.extend(x for x in ids if x not in clip_ids and x not in unknown)
+        clip = clip_text([x for x in ids if x in clip_ids])
+        if not clip:
             continue
         mode = "full" if cell(r.get("As")) == "Full" else "card"
         start_at = cell(r.get("Start at"), None)
@@ -178,18 +206,41 @@ def brolls_from_rows(lines, recs, clip_ids, total):
 
 
 # ------------------------------------------------------------------ Remotion
+FRAME = 1 / 30
+
+
+def expand_item(b, clips):
+    """One B-roll item -> one Remotion clip per named clip, back to back from the item's start.
+    The first clip starts at 'Start at' (b['from']); each clip plays its full length; the last one that fits
+    is cut at the item's end. If all clips together are shorter, the last one holds its last frame until the
+    end, so the voice-over video never shows. Back-to-back clips of the same look change without a pop-in."""
+    ids = [x for x in parse_clips(b["clip"]) if x in clips]
+    start, end = float(b["start"]), float(b["end"])
+    out, t = [], start
+    for k, cid in enumerate(ids):
+        c = clips[cid]
+        frm = float(b.get("from") or 0.0) if k == 0 else 0.0
+        dur = float(c["dur"] or 0.0)
+        length = dur - frm
+        last = k == len(ids) - 1 or length <= 0 or t + length >= end - FRAME
+        seg_end = end if last else round(t + length, 3)
+        out.append({"start": round(t, 3), "end": round(seg_end, 3), "src": c["file"], "from": frm, "dur": dur,
+                    "aspect": float(c["aspect"]), "mode": b["mode"]})
+        if last:
+            break
+        t = seg_end
+    return out
+
+
 def build_props(project_dir, project, A, src):
     s = settings(project)
     words = t2.spoken_words(project, A, s["romanize"])
     groups = t1.line_groups(words)
-    clips = {c["id"]: c for c in s.get("clips") or []}
+    clips = {c["id"]: c for c in s.get("clips") or [] if (project_dir / c["file"]).exists()}
     brolls = []
     for b in s.get("brolls") or []:
-        c = clips.get(b["clip"])
-        if c and (project_dir / c["file"]).exists() and b["end"] > b["start"]:
-            brolls.append({"start": float(b["start"]), "end": float(b["end"]), "src": c["file"],
-                           "from": float(b.get("from") or 0.0), "dur": float(c["dur"]), "aspect": float(c["aspect"]),
-                           "mode": b["mode"]})
+        if b["end"] > b["start"]:
+            brolls.extend(expand_item(b, clips))
     props = {"src": src, "words": [{k: w[k] for k in ("start", "end", "text")} for w in words],
              "cuts": t1.merge_short(s.get("cuts") or [], s["min_shot"]),
              "events": t2.event_rows_to_props(t2.refresh_texts(s.get("events") or [], words), s["hard_zoom"]),
@@ -261,14 +312,18 @@ def _grid(pid, rev, words, groups, lines, rows, owner, events, brolls, clip_ids,
          "Pop words": st.column_config.TextColumn(
              help="Accent: the word(s) of this line that pop out (several: separate with commas). Quote / Video card: "
                   "the text shown. Typing here on a caption line makes it an accent."),
-         "B-roll": st.column_config.SelectboxColumn(
-             options=clip_ids, help="The clip shown over this line. The same clip on the next lines keeps playing."),
+         "B-roll": st.column_config.TextColumn(
+             help="The clip shown over this line, e.g. B1. Several clips: separate them with commas (B1, B2, B3). "
+                  "They play one after another from the start of the line; the last one is cut to fit, or holds "
+                  "its last frame if they run out. The same clip(s) on the next lines keep playing."
+                  + (f" Clips: {', '.join(clip_ids)}." if clip_ids else "")),
          "As": st.column_config.SelectboxColumn(
              options=MODES, help="Card: the clip on the card colour with the spoken line under it. "
                                  "Full: the clip fills the screen, the line at the bottom."),
          "Start at": st.column_config.NumberColumn(
              format="%.1f", min_value=0.0, step=0.5,
-             help="Seconds into the clip to start from (empty = its start). On a later line it restarts the clip there."),
+             help="Seconds into the clip to start from (empty = its start). With several clips: into the first one. "
+                  "On a later line it restarts the clip there."),
          "Colour": st.column_config.SelectboxColumn(options=list(t2.LABEL_TO_COLOUR), help="Accent colour."),
          "Side": st.column_config.SelectboxColumn(options=t2.SIDES, help="Accent: which side of the head."),
          "Hard zoom": st.column_config.CheckboxColumn(help="Accent or quote: a strong punch-in."),
@@ -288,7 +343,10 @@ def _grid(pid, rev, words, groups, lines, rows, owner, events, brolls, clip_ids,
         for r, old in zip(recs, table):  # a clip picked without 'As': a card
             if t1.cell(r.get("B-roll")) and not t1.cell(r.get("As")):
                 r["As"] = "Card"
-        new_brolls = brolls_from_rows(lines, recs, clip_ids, total)
+        unknown = []
+        new_brolls = brolls_from_rows(lines, recs, clip_ids, total, unknown)
+        if unknown:
+            notes.append(f"No clip called {', '.join(unknown)} (left out). Clips: {', '.join(clip_ids) or 'none yet'}.")
     store(new_events, new_brolls, ("⚠ " + " ".join(notes)) if notes else None, grid=edited)
 
 
