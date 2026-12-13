@@ -196,13 +196,16 @@ def clip_library(project_dir, project, A, pid):
         st.session_state[f"t3_lib_rev_{pid}"] = lib_rev + 1
         st.rerun()
     new_clips, changed = [], False
-    for c, r in zip(clips, edited.to_dict("records")):
+    for c, r, r0 in zip(clips, edited.to_dict("records"), rows):
+        if all(t1.cell(r[k], None) == r0[k] for k in ("Trim start", "Trim end")):
+            new_clips.append(c)  # untouched row (compare with what was shown, not re-derived values: no loop)
+            continue
         dur = float(c["dur"])
         t_in = min(max(0.0, float(t1.cell(r["Trim start"], 0.0) or 0.0)), max(0.0, dur - 0.1))
         t_out = float(t1.cell(r["Trim end"], dur) or dur)
         t_out = dur if t_out <= t_in + 0.05 or t_out > dur - 0.06 else t_out
         old_in, old_out = trim_of(c)
-        if abs(t_in - round(old_in, 1)) > 1e-6 or abs(t_out - round(old_out, 1)) > 1e-6:
+        if abs(t_in - old_in) > 1e-6 or abs(t_out - old_out) > 1e-6:
             c = {**c, "trim_in": round(t_in, 2), "trim_out": round(t_out, 2) if t_out < dur else 0.0}
             changed = True
         new_clips.append(c)

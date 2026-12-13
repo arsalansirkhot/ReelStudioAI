@@ -37,8 +37,15 @@ def _register_cuda_dlls():
         for loc in spec.submodule_search_locations:
             bin_dir = Path(loc) / "bin"
             if bin_dir.exists():
-                os.add_dll_directory(str(bin_dir))
-                os.environ["PATH"] = str(bin_dir) + os.pathsep + os.environ.get("PATH", "")
+                try:
+                    os.add_dll_directory(str(bin_dir))
+                except OSError:
+                    pass
+                # app.py runs again on every page rerun: add the folder to PATH only once, or PATH keeps
+                # growing until Windows refuses it ("environment variable is longer than 32767 characters")
+                parts = os.environ.get("PATH", "").split(os.pathsep)
+                if not any(os.path.normcase(p.rstrip("\\/")) == os.path.normcase(str(bin_dir)) for p in parts):
+                    os.environ["PATH"] = str(bin_dir) + os.pathsep + os.environ.get("PATH", "")
                 found.append(pkg)
     return found
 
