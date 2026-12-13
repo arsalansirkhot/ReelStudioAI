@@ -22,7 +22,7 @@ import template2_preset as t2
 
 COMPOSITION = "Template3"
 KEY = "template3"
-DEFAULTS = dict(t2.DEFAULTS, card_colour="Cream", click_on=True, click_volume=0.5)
+DEFAULTS = dict(t2.DEFAULTS, card_colour="Cream", click_on=True, click_volume=0.5, broll_fade=False)
 BROLL_DIR = "broll"
 CLIP_TYPES = ["mp4", "mov", "m4v", "webm", "mkv"]
 # card colour: background + the colour of the spoken line under the clip
@@ -246,7 +246,8 @@ def build_props(project_dir, project, A, src):
              "events": t2.event_rows_to_props(t2.refresh_texts(s.get("events") or [], words), s["hard_zoom"]),
              "format": s["format"], "face": {"x": float(s["face_x"]), "y": float(s["face_y"]), "w": float(s["face_w"])},
              "punch": float(s["punch"]), "beat": float(s["beat"]), "palette": palette(s),
-             "lines": line_info(words, groups), "brolls": sorted(brolls, key=lambda b: b["start"])}
+             "lines": line_info(words, groups), "brolls": sorted(brolls, key=lambda b: b["start"]),
+             "brollFade": bool(s.get("broll_fade", False))}
     if t2.FRAMES.get(s.get("frame_name") or "As designed"):
         props["frame"] = t2.FRAMES[s["frame_name"]]
     if s.get("full_subs", True):
@@ -488,6 +489,12 @@ def step(project_dir, project, A):
                         disabled=not con)
         if con != bool(s.get("click_on", True)) or abs(cvol - float(s.get("click_volume", 0.5))) > 1e-6:
             save(click_on=con, click_volume=cvol)
+            s = settings(project)
+        fade = st.checkbox("Fade B-roll in", value=bool(s.get("broll_fade", False)), key=f"t3_fade_{pid}",
+                           help="Off: the B-roll covers your video from its very first frame. On: it fades in over "
+                                "a few frames, so your video shows through for a moment.")
+        if fade != bool(s.get("broll_fade", False)):
+            save(broll_fade=fade)
             s = settings(project)
         t1.full_subs_control(pid, "t3", s, save, "While an accent word is up, the whole spoken line shows at the "
                                                  "bottom. The rest of the time the small captions stay beside your "
