@@ -26,6 +26,9 @@ KEY = "template3"
 DEFAULTS = dict(t2.DEFAULTS, card_colour="Cream", click_on=True, click_volume=0.5, broll_fade=False)
 BROLL_DIR = "broll"
 CLIP_TYPES = ["mp4", "mov", "m4v", "webm", "mkv"]
+IMAGE_TYPES = ["jpg", "jpeg", "png", "webp", "bmp"]
+IMAGE_MAX = 30.0  # an image becomes a still clip this long; it shows for IMAGE_DEFAULT s unless its trim says otherwise
+IMAGE_DEFAULT = 3.0
 # card colour: background + the colour of the spoken line under the clip
 CARD_COLOURS = {
     "From the look": None,
@@ -73,9 +76,17 @@ def add_clip(project_dir, project, A, upload):
     raw = folder / f"{cid}_upload{Path(upload.name).suffix.lower() or '.mp4'}"
     raw.write_bytes(upload.getbuffer())
     out, thumb = folder / f"{cid}.mp4", folder / f"{cid}.jpg"
+    is_image = raw.suffix.lstrip(".") in IMAGE_TYPES
     try:
-        A["run_ffmpeg"](["-i", str(raw), "-an", "-vf", "scale='min(1080,iw)':-2,fps=30,format=yuv420p",
-                         "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-movflags", "+faststart", str(out)])
+        if is_image:  # a photo: a still clip, so it works like any other clip (trim, comma lists, freeze)
+            A["run_ffmpeg"](["-loop", "1", "-framerate", "30", "-t", f"{IMAGE_MAX:.0f}", "-i", str(raw), "-an", "-vf",
+                             "scale='trunc(min(1080,iw)/2)*2':-2,fps=30,format=yuv420p", "-c:v", "libx264",
+                             "-preset", "veryfast", "-tune", "stillimage", "-crf", "20", "-movflags", "+faststart",
+                             str(out)])
+        else:
+            A["run_ffmpeg"](["-i", str(raw), "-an", "-vf", "scale='min(1080,iw)':-2,fps=30,format=yuv420p",
+                             "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-movflags", "+faststart",
+                             str(out)])
     finally:
         raw.unlink(missing_ok=True)
     info = A["probe_video"](out)
@@ -88,6 +99,8 @@ def add_clip(project_dir, project, A, upload):
     w, h = info.get("width") or 16, info.get("height") or 9
     clips.append({"id": cid, "name": upload.name, "file": f"{BROLL_DIR}/{cid}.mp4", "thumb": f"{BROLL_DIR}/{cid}.jpg",
                   "dur": round(dur, 3), "aspect": round(w / h, 4)})
+    if is_image:
+        clips[-1].update(image=True, trim_out=IMAGE_DEFAULT)
     save_settings(project_dir, project, A, clips=clips)
     return cid
 
@@ -143,7 +156,10 @@ def clip_library(project_dir, project, A, pid):
     clips = s.get("clips") or []
     rev_key = f"t3_up_rev_{pid}"
     rev = st.session_state.get(rev_key, 0)
-    ups = st.file_uploader("Add B-roll clips (their sound is removed)", type=CLIP_TYPES, accept_multiple_files=True,
+    ups = st.file_uploader("Add B-roll clips or photos (clip sound is removed)", type=CLIP_TYPES + IMAGE_TYPES,
+                           accept_multiple_files=True, help=f"A photo shows for {IMAGE_DEFAULT:.0f} s in a list of "
+                           f"clips (change it with Trim end, up to {IMAGE_MAX:.0f} s); as the last or only one it "
+                           "stays up until the line ends.",
                            key=f"t3_up_{pid}_{rev}")
     if ups:
         done = []
@@ -165,7 +181,8 @@ def clip_library(project_dir, project, A, pid):
     rows = []
     for c in clips:
         t_in, t_out = trim_of(c)
-        rows.append({"Clip": _thumb_uri(project_dir, c), "Name": c["id"], "File": c["name"],
+        rows.append({"Clip": _thumb_uri(project_dir, c), "Name": c["id"],
+                     "File": ("🖼 " if c.get("image") else "") + c["name"],
                      "Length": round(float(c["dur"]), 1), "Trim start": round(t_in, 1),
                      "Trim end": round(t_out, 1), "Uses": round(t_out - t_in, 1), "Remove": False})
     df = pd.DataFrame(rows)
