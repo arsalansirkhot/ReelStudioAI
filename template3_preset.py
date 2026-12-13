@@ -384,16 +384,24 @@ def build_props(project_dir, project, A, src):
     words = t2.spoken_words(project, A, s["romanize"])
     groups = t1.line_groups(words)
     clips = {c["id"]: c for c in s.get("clips") or [] if (project_dir / c["file"]).exists()}
+    lines = line_info(words, groups)
+    last_end = lines[-1]["end"] if lines else 0.0
     brolls = []
     for b in s.get("brolls") or []:
         if b["end"] > b["start"]:
-            brolls.extend(expand_item(b, clips))
+            parts = expand_item(b, clips)
+            if parts and lines and b["end"] >= last_end - 0.01:
+                # B-roll on the last line: keep it up to the very end of the video (the video file can run a few
+                # frames past the saved length, which showed the talking video just before the outro)
+                parts[-1]["kbLen"] = round(parts[-1]["end"] - parts[-1]["start"], 3)  # photo zoom keeps its pace
+                parts[-1]["end"] = round(parts[-1]["end"] + 10.0, 3)
+            brolls.extend(parts)
     props = {"src": src, "words": [{k: w[k] for k in ("start", "end", "text")} for w in words],
              "cuts": t1.merge_short(s.get("cuts") or [], s["min_shot"]),
              "events": t2.event_rows_to_props(t2.refresh_texts(s.get("events") or [], words), s["hard_zoom"]),
              "format": s["format"], "face": {"x": float(s["face_x"]), "y": float(s["face_y"]), "w": float(s["face_w"])},
              "punch": float(s["punch"]), "beat": float(s["beat"]), "palette": palette(s),
-             "lines": line_info(words, groups), "brolls": sorted(brolls, key=lambda b: b["start"]),
+             "lines": lines, "brolls": sorted(brolls, key=lambda b: b["start"]),
              }
     props["cardScale"] = float(s.get("card_size", 1.2))
     if any(b.get("_smooth") for b in props["brolls"]):
