@@ -11,6 +11,7 @@ Rendered with the Remotion composition "Template3" (the Template 2 / Poorvay com
 `lines`), in D:\\ClaudeAIVideoEdit\\remotion. Reuses template2_preset (text plan) and talking1_preset
 (cut video, cut detection, live preview, Remotion runner).
 """
+import base64
 import json
 from pathlib import Path
 
@@ -121,6 +122,22 @@ def remove_clip(project_dir, project, A, cid):
     save_settings(project_dir, project, A, clips=clips, brolls=brolls)
 
 
+def trim_of(c):
+    """(in, out) seconds of a clip after its trim; the whole clip when not trimmed."""
+    dur = float(c.get("dur") or 0.0)
+    t_in = min(max(0.0, float(c.get("trim_in") or 0.0)), max(0.0, dur - 0.1))
+    t_out = float(c.get("trim_out") or 0.0)
+    t_out = dur if t_out <= t_in or t_out > dur else t_out
+    return t_in, t_out
+
+
+def _thumb_uri(project_dir, c):
+    th = project_dir / c["thumb"]
+    if not th.exists():
+        return None
+    return "data:image/jpeg;base64," + base64.b64encode(th.read_bytes()).decode()
+
+
 def clip_library(project_dir, project, A, pid):
     s = settings(project)
     clips = s.get("clips") or []
@@ -143,16 +160,66 @@ def clip_library(project_dir, project, A, pid):
     if not clips:
         st.caption("No clips yet. Add the clips you want to show over the voice-over, then pick them per line below.")
         return
-    cols = st.columns(6)
-    for k, c in enumerate(clips):
-        with cols[k % 6]:
-            th = project_dir / c["thumb"]
-            if th.exists():
-                st.image(str(th), use_container_width=True)
-            st.caption(f"**{c['id']}** · {c['dur']:.1f} s · {c['name'][:18]}")
-            if st.button("Remove", key=f"t3_rm_{c['id']}_{pid}", use_container_width=True):
-                remove_clip(project_dir, project, A, c["id"])
-                st.rerun()
+    # a compact table: small thumbnail, trim in / out, remove
+    lib_rev = st.session_state.get(f"t3_lib_rev_{pid}", 0)
+    rows = []
+    for c in clips:
+        t_in, t_out = trim_of(c)
+        rows.append({"Clip": _thumb_uri(project_dir, c), "Name": c["id"], "File": c["name"],
+                     "Length": round(float(c["dur"]), 1), "Trim start": round(t_in, 1),
+                     "Trim end": round(t_out, 1), "Uses": round(t_out - t_in, 1), "Remove": False})
+    df = pd.DataFrame(rows)
+    grid, check = st.columns([3, 1])
+    with grid:
+        edited = st.data_editor(
+            df, key=f"t3_lib_{pid}_{lib_rev}", hide_index=True, use_container_width=True, num_rows="fixed",
+            height=min(35 * (len(df) + 1) + 3, 290), disabled=["Clip", "Name", "File", "Length", "Uses"],
+            column_config={
+                "Clip": st.column_config.ImageColumn(width="small"),
+                "Name": st.column_config.TextColumn(width="small", help="Type this name in the B-roll column below."),
+                "File": st.column_config.TextColumn(width="medium"),
+                "Length": st.column_config.NumberColumn(format="%.1f s", width="small"),
+                "Trim start": st.column_config.NumberColumn(
+                    format="%.1f", min_value=0.0, step=0.1, width="small",
+                    help="Seconds cut off the start of the clip. 'Start at' in the grid below counts from here."),
+                "Trim end": st.column_config.NumberColumn(
+                    format="%.1f", min_value=0.0, step=0.1, width="small",
+                    help="Where the clip stops (seconds into the clip). Past it, the clip holds this frame "
+                         "or the next clip in the line starts."),
+                "Uses": st.column_config.NumberColumn(format="%.1f s", width="small", help="Length after the trim."),
+                "Remove": st.column_config.CheckboxColumn(width="small", help="Tick to delete this clip."),
+            })
+    gone = [r["Name"] for r in edited.to_dict("records") if r["Remove"]]
+    if gone:
+        for cid in gone:
+            remove_clip(project_dir, project, A, cid)
+        st.session_state[f"t3_lib_rev_{pid}"] = lib_rev + 1
+        st.rerun()
+    new_clips, changed = [], False
+    for c, r in zip(clips, edited.to_dict("records")):
+        dur = float(c["dur"])
+        t_in = min(max(0.0, float(t1.cell(r["Trim start"], 0.0) or 0.0)), max(0.0, dur - 0.1))
+        t_out = float(t1.cell(r["Trim end"], dur) or dur)
+        t_out = dur if t_out <= t_in + 0.05 or t_out > dur - 0.06 else t_out
+        old_in, old_out = trim_of(c)
+        if abs(t_in - round(old_in, 1)) > 1e-6 or abs(t_out - round(old_out, 1)) > 1e-6:
+            c = {**c, "trim_in": round(t_in, 2), "trim_out": round(t_out, 2) if t_out < dur else 0.0}
+            changed = True
+        new_clips.append(c)
+    if changed:
+        save_settings(project_dir, project, A, clips=new_clips)
+        st.session_state[f"t3_lib_rev_{pid}"] = lib_rev + 1
+        st.rerun()
+    with check:
+        ids = [c["id"] for c in clips]
+        pick = st.selectbox("Check a trim", ids, key=f"t3_chk_{pid}")
+        c = next(c for c in clips if c["id"] == pick)
+        t_in, t_out = trim_of(c)
+        f = project_dir / c["file"]
+        if f.exists():
+            st.video(str(f), start_time=t_in, end_time=t_out if t_out < float(c["dur"]) else None, loop=True,
+                     muted=True)
+        st.caption(f"Plays {t_in:.1f} s to {t_out:.1f} s of {c['id']}.")
 
 
 # ------------------------------------------------------------------ lines and B-roll
@@ -211,7 +278,8 @@ FRAME = 1 / 30
 
 def expand_item(b, clips):
     """One B-roll item -> one Remotion clip per named clip, back to back from the item's start.
-    The first clip starts at 'Start at' (b['from']); each clip plays its full length; the last one that fits
+    Each clip plays only its trimmed part (trim_of); the first one starts 'Start at' (b['from']) seconds into
+    that part; each clip plays its full (trimmed) length; the last one that fits
     is cut at the item's end. If all clips together are shorter, the last one holds its last frame until the
     end, so the voice-over video never shows. Back-to-back clips of the same look change without a pop-in."""
     ids = [x for x in parse_clips(b["clip"]) if x in clips]
@@ -219,8 +287,10 @@ def expand_item(b, clips):
     out, t = [], start
     for k, cid in enumerate(ids):
         c = clips[cid]
-        frm = float(b.get("from") or 0.0) if k == 0 else 0.0
-        dur = float(c["dur"] or 0.0)
+        t_in, t_out = trim_of(c)
+        frm = t_in + (float(b.get("from") or 0.0) if k == 0 else 0.0)
+        frm = min(frm, max(t_in, t_out - FRAME))
+        dur = t_out  # the clip holds its frame at the trim end (Remotion freezes at `dur`)
         length = dur - frm
         last = k == len(ids) - 1 or length <= 0 or t + length >= end - FRAME
         seg_end = end if last else round(t + length, 3)
