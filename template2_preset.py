@@ -549,10 +549,10 @@ def step(project_dir, project, A):
             st.error(str(exc))
             return
         silence_cuts = t1.keep_boundaries(project, A)
-        if "candidates" not in s or s.get("candidates_key") != project.get("keep_version"):
+        if "candidates" not in s or s.get("candidates_key") != t1.cuts_key(project):
             with st.spinner("Looking for jump cuts..."):
                 cands = t1.detect_cuts(project_dir / src, A)
-            save(candidates=cands, candidates_key=project.get("keep_version"),
+            save(candidates=cands, candidates_key=t1.cuts_key(project),
                  cuts=t1.merge_short(silence_cuts + [c["t"] for c in cands if c["likely"]], 0.3))
             s = settings(project)
 
@@ -653,7 +653,7 @@ def step(project_dir, project, A):
                 fps = t1.video_fps(project_dir / src, A)
                 new_chosen = set(c for c in chosen if c in silence_cuts)
                 cols = st.columns(4)
-                for k, c in enumerate(cands):
+                for k, c in enumerate(t1.shown_cands(cands, chosen)):
                     with cols[k % 4]:
                         png = t1.thumb_pair(project_dir, src, c["t"], fps, A)
                         if png:

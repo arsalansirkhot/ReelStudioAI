@@ -484,8 +484,14 @@ def video_fps(path, A):
 def detect_cuts(path, A, size=64):
     """Jump-cut candidates: a one-frame spike in picture change. Real cuts and fast hand moves both
     show up, so the user confirms them with the before/after thumbnails."""
-    r = subprocess.run([A["FFMPEG"], "-v", "error", "-i", str(path), "-vf", f"scale={size}:{size},format=gray",
-                        "-f", "rawvideo", "-"], capture_output=True)
+    # passthrough: one image per real frame. Phone videos often say 120 fps (tbr) while holding ~30 real frames a
+    # second; without it FFmpeg repeats each frame ~4 times, every real frame then looks like a "cut" (hundreds
+    # of candidates, wrong times, and a page that hangs making hundreds of thumbnails).
+    for mode in (["-fps_mode", "passthrough"], ["-vsync", "0"]):
+        r = subprocess.run([A["FFMPEG"], "-v", "error", "-i", str(path), *mode, "-vf",
+                            f"scale={size}:{size},format=gray", "-f", "rawvideo", "-"], capture_output=True)
+        if r.returncode == 0 and r.stdout:
+            break
     frames = np.frombuffer(r.stdout, np.uint8)
     if frames.size < size * size * 5:
         return []
@@ -500,6 +506,23 @@ def detect_cuts(path, A, size=64):
             out.append({"t": round(i / fps, 3), "strength": round(float(d[i]), 1),
                         "likely": bool(d[i] >= max(7.0, med * 2.8))})
     return out
+
+
+CUTS_VERSION = 2  # bump to look for jump cuts again in every project (2: real frames only, see detect_cuts)
+MAX_CUT_THUMBS = 40
+
+
+def cuts_key(project):
+    return [project.get("keep_version"), CUTS_VERSION]
+
+
+def shown_cands(cands, chosen, limit=MAX_CUT_THUMBS):
+    """The cut candidates to show with thumbnails: every ticked one, then the strongest, at most `limit` (plus the
+    ticked ones). Hundreds of thumbnails froze the page."""
+    keep = [c for c in cands if round(c["t"], 3) in chosen]
+    rest = sorted((c for c in cands if round(c["t"], 3) not in chosen), key=lambda c: -float(c.get("strength", 0)))
+    picked = keep + rest[: max(0, limit - len(keep))]
+    return sorted(picked, key=lambda c: c["t"])
 
 
 def keep_boundaries(project, A):
@@ -1347,10 +1370,10 @@ def step(project_dir, project, A):
             st.error(str(exc))
             return
         silence_cuts = keep_boundaries(project, A)
-        if "candidates" not in s or s.get("candidates_key") != project.get("keep_version"):
+        if "candidates" not in s or s.get("candidates_key") != cuts_key(project):
             with st.spinner("Looking for jump cuts..."):
                 cands = detect_cuts(project_dir / src, A)
-            save(candidates=cands, candidates_key=project.get("keep_version"),
+            save(candidates=cands, candidates_key=cuts_key(project),
                  cuts=merge_short(silence_cuts + [c["t"] for c in cands if c["likely"]], 0.3))
             s = settings(project)
 
@@ -1445,7 +1468,7 @@ def step(project_dir, project, A):
                 fps = video_fps(project_dir / src, A)
                 new_chosen = set(c for c in chosen if c in silence_cuts)
                 cols = st.columns(4)
-                for k, c in enumerate(cands):
+                for k, c in enumerate(shown_cands(cands, chosen)):
                     with cols[k % 4]:
                         png = thumb_pair(project_dir, src, c["t"], fps, A)
                         if png:
