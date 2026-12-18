@@ -447,7 +447,8 @@ def source_video(project_dir, project, A):
     if project.get("keep_is_full") and not (project.get("denoise") or {}).get("on"):
         return project["video_file"]
     # "v2": sources made before the safe write below may be garbled; rebuild them once
-    key = [project.get("keep_version", 0), A["denoise_filter"](project), "v2"]
+    # "v3": sources made before the even-frame-rate fix could drift out of sync with the sound; rebuild once
+    key = [project.get("keep_version", 0), A["denoise_filter"](project), "v3"]
     out = project_dir / SOURCE_NAME
     # One build at a time: if the page reruns while FFmpeg is still writing, a second build used to write the
     # same file at once and garble it (the render then shows still frames).

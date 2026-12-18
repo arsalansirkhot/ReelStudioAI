@@ -586,10 +586,14 @@ def denoise_filter(project):
 
 
 def cut_statements(keep, fps, afilter=""):
-    """Frame-exact video selection + sample-exact audio, so A/V never drift. Ends with labels [vc] and [ac]."""
+    """Frame-exact video selection + sample-exact audio, so A/V never drift. Ends with labels [vc] and [ac].
+    Phone videos are often variable frame rate (frames come irregularly, e.g. dropped in low light). The
+    select + setpts=N/fps below assumes one frame every 1/fps seconds, so the picture first goes onto that
+    even grid with fps=; without it the exported picture drifted away from the sound (it was fine in the
+    preview because the preview copy is already made with fps=)."""
     e = 0.5 / fps
     expr = "+".join(f"between(t,{a - e:.5f},{b - e:.5f})" for a, b in keep)
-    stm = [f"[0:v]select='{expr}',setpts=N/({fps:.6f}*TB)[vc]"]
+    stm = [f"[0:v]fps={fps:.6f},select='{expr}',setpts=N/({fps:.6f}*TB)[vc]"]
     for i, (a, b) in enumerate(keep):
         stm.append(f"[0:a]atrim=start={a:.5f}:end={b:.5f},asetpts=PTS-STARTPTS[a{i}]")
     cat = "".join(f"[a{i}]" for i in range(len(keep))) + f"concat=n={len(keep)}:v=0:a=1"
