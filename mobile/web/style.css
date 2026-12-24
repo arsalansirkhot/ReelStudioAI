@@ -26,9 +26,9 @@ header { display: flex; align-items: center; justify-content: space-between; pad
 #length { font-variant-numeric: tabular-nums; font-weight: 600; font-size: 15px; }
 #stage { position: relative; height: 38vh; background: #000; display: flex; justify-content: center; align-items: center; flex: none; }
 #frame { overflow: hidden; position: relative; flex: none; }
-#pic { position: absolute; inset: 0; will-change: transform; }
+#pic { position: absolute; inset: 0; will-change: transform; isolation: isolate; }
 #pic > * { position: absolute; display: block; }
-#video { object-fit: fill; }
+#pic video { object-fit: fill; }
 #back { inset: 0; width: 100%; height: 100%; }
 #shape { position: absolute; left: 12px; bottom: 12px; background: rgb(22 33 31 / .8); }
 #play { position: absolute; right: 12px; bottom: 12px; min-width: 84px; background: var(--go); color: var(--go-ink); font-weight: 700; }

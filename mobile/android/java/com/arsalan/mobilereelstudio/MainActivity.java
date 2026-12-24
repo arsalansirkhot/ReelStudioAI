@@ -54,6 +54,12 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onStop() {
+        web.evaluateJavascript("window.onHide && window.onHide()", null);
+        super.onStop();
+    }
+
+    @Override
     protected void onDestroy() {
         web.destroy();
         super.onDestroy();

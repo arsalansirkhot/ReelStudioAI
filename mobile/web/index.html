@@ -22,7 +22,7 @@
     <span id="length"></span>
     <button id="undo" class="quiet" disabled>Undo</button>
   </header>
-  <div id="stage"><div id="frame"><div id="pic"><canvas id="back" hidden></canvas><video id="video" playsinline muted></video></div></div><button id="shape">Shape</button><button id="play">Play</button></div>
+  <div id="stage"><div id="frame"><div id="pic"><canvas id="back" hidden></canvas><video id="video" playsinline muted preload="auto" style="z-index: 1"></video><video id="video2" playsinline muted preload="auto"></video></div></div><button id="shape">Shape</button><button id="play">Play</button></div>
   <canvas id="wave" aria-label="Sound of the whole video. Tap to move."></canvas>
   <div id="clock"><span id="now">0:00.0</span><span id="hint">Tap the sound strip to move</span></div>
 

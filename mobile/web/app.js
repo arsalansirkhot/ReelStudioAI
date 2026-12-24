@@ -1,5 +1,6 @@
 import * as D from './dsp.js';
 import { drawBackdrop, outputSize, place, ratioOf } from './frame.js';
+import { Picture } from './picture.js';
 import { openVideo, readAudio, exportVideo, BufferTarget, StreamTarget } from './export.js';
 
 const $ = (id) => document.getElementById(id);
@@ -91,9 +92,10 @@ function refresh() {
 }
 
 // ---------------------------------------------------------------- playing the edit
-// The edited sound is the clock; the picture follows it and jumps over the cuts.
+// The edited sound is the clock; the picture follows it over the cuts (see picture.js).
+const picture = new Picture([$('video'), $('video2')], () => drawBack());
 const P = {
-  pos: 0, playing: false, only: null, back: 0, node: null, ctx: null, until: null, original: false, lastSeek: 0,
+  pos: 0, playing: false, only: null, back: 0, node: null, ctx: null, until: null, original: false, backAt: 0,
   get parts() { return this.only || keep; },
   buffer() {
     const s = this.original ? V.raw : (sound()?.pcm || V.raw), pcm = D.cutAudio(s, this.parts);
@@ -116,7 +118,7 @@ const P = {
     if (!this.parts.length) return toast('Everything is cut. Lower a setting or press Undo.');
     if (this.playing) this.stop();
     this.ctx ??= new AudioContext({ sampleRate: D.RATE });
-    this.ctx.resume();
+    this.ctx.resume(); this.waitFrom = 0;
     this.buf ??= this.buffer();
     if (this.pos >= D.totalOf(this.parts) - 0.05) this.pos = 0;
     this.until = until;
@@ -125,8 +127,7 @@ const P = {
     this.t0 = this.ctx.currentTime + 0.05 - this.pos;
     this.node.start(this.ctx.currentTime + 0.05, this.pos);
     this.playing = true;
-    $('video').currentTime = D.outToSrc(this.pos, this.parts);
-    $('video').play().catch(() => {});
+    picture.start(this.parts, this.pos);
     $('play').textContent = 'Pause';
     this.loop();
   },
@@ -134,7 +135,7 @@ const P = {
     cancelAnimationFrame(this.raf);
     this.node?.stop(); this.node = null;
     if (this.only && this.playing) { this.only = null; this.buf = null; this.pos = this.back; }
-    $('video').pause();
+    picture.stop();
     this.playing = false;
     $('play').textContent = 'Play';
   },
@@ -147,14 +148,22 @@ const P = {
     this.raf = requestAnimationFrame(() => this.loop());
   },
   show(exact) {
-    const v = $('video'), want = D.outToSrc(this.pos, this.parts), off = Math.abs(v.currentTime - want), t = performance.now();
-    if (exact ? off > 0.01 : off > 0.12 && !v.seeking && t - this.lastSeek > 200) { v.currentTime = want; this.lastSeek = t; }
+    if (exact) picture.still(D.outToSrc(this.pos, this.parts)); else this.pair(picture.follow(this.parts, this.pos));
     const z = this.only ? 1 : D.zoomAt(plan, this.pos, S.zoomStyle), pic = $('pic');
     pic.style.transformOrigin = `50% ${S.focus}%`;
     pic.style.transform = z === 1 ? '' : `scale(${z})`;
-    drawBack();
+    const t = performance.now();
+    if (t - this.backAt > 100) { this.backAt = t; drawBack(); }              // the blurred edges can change more slowly
     $('now').textContent = clockText(this.pos);
     drawWave();
+  },
+  /** Sound and picture stay together: if the picture is not ready, the sound pauses for that moment. */
+  pair(waiting) {
+    const t = performance.now();
+    if (!waiting) { this.waitFrom = 0; if (this.ctx.state === 'suspended') this.ctx.resume(); return; }
+    this.waitFrom ||= t;
+    if (t - this.waitFrom > 8000) this.ctx.resume();                       // never silent for good
+    else if (t - this.waitFrom > 150 && this.ctx.state === 'running') this.ctx.suspend();
   },
   seek(pos) { const was = this.playing; this.stop(); this.pos = pos; if (was) this.start(); else this.show(true); },
 };
@@ -190,17 +199,17 @@ function keepBetween(from, to) {
 }
 /** Shapes the preview exactly like the saved video. */
 function layoutFrame() {
-  const stage = $('stage'), r = ratioOf(V, S.shape), w = Math.min(stage.clientWidth, stage.clientHeight * r), v = $('video').style;
+  const stage = $('stage'), r = ratioOf(V, S.shape), w = Math.min(stage.clientWidth, stage.clientHeight * r);
   $('frame').style.width = `${w}px`; $('frame').style.height = `${w / r}px`;
   const p = place(V, S.shape, S.fill, S.move / 100);
-  v.left = `${p.x * 100}%`; v.top = `${p.y * 100}%`; v.width = `${p.w * 100}%`; v.height = `${p.h * 100}%`;
+  for (const { style: v } of [$('video'), $('video2')]) { v.left = `${p.x * 100}%`; v.top = `${p.y * 100}%`; v.width = `${p.w * 100}%`; v.height = `${p.h * 100}%`; }
   const bare = p.w < 0.999 || p.h < 0.999, c = $('back');
   if (c.hidden === bare) c.hidden = !bare;
   c.width = 270; c.height = Math.round(270 / r);
   drawBack();
 }
 function drawBack() {
-  const c = $('back'), v = $('video');
+  const c = $('back'), v = picture.front;
   if (!c.hidden && v.readyState >= 2) drawBackdrop(c.getContext('2d'), c.width, c.height, (g, ...r) => g.drawImage(v, ...r), V);
 }
 function drawWave() {
@@ -344,7 +353,7 @@ async function load(file) {
     V = { ...src, file, raw, db, lufs, peak, cleaned: {}, repeats: [], url: URL.createObjectURL(file) };
     S = defaults(); history = []; markA = null; keep = []; P.pos = 0; P.original = false;
     $('start').hidden = true; $('editor').hidden = false; $('done').hidden = true;
-    $('video').src = V.url;
+    picture.open(V.url);
     openTab('noise');
     refresh();
     busy();
@@ -496,15 +505,14 @@ $('textFile').onchange = async () => {
   matchScript();
 };
 $('scriptMatch').onclick = matchScript;
-$('video').addEventListener('seeked', () => { if (!P.playing) drawBack(); });
-$('video').addEventListener('loadeddata', drawBack);
 $('export').onclick = save;
 $('share').onclick = () => phone?.share();
 const scrub = (e) => { const r = $('wave').getBoundingClientRect(); P.seek(D.srcToOut(Math.min(0.999, Math.max(0, (e.clientX - r.left) / r.width)) * V.duration, keep)); };
 $('wave').onpointerdown = (e) => { $('wave').setPointerCapture(e.pointerId); scrub(e); };
 $('wave').onpointermove = (e) => { if (e.buttons) scrub(e); };
 new ResizeObserver(() => { if (V) { layoutFrame(); drawWaveBase(); drawWave(); } }).observe($('stage'));
-document.addEventListener('visibilitychange', () => { if (document.hidden && P.playing) { P.stop(); P.show(true); } });
+window.onHide = () => { if (P.playing) { P.stop(); P.show(true); } };       // also called by Android when the app is left
+document.addEventListener('visibilitychange', () => { if (document.hidden) window.onHide(); });
 /** Android's Back button: true means the app dealt with it. */
 window.onBack = () => {
   if (document.body.classList.contains('typing')) { $('scriptText').blur(); return true; }
