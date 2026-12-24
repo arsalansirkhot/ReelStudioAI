@@ -168,3 +168,47 @@ export function matchScript(pcm, db, readings, onProgress) {
     return { line: r.line, from, to, words, part: (r.t1 - r.t0 + 1) / size[r.line], score: r.sum / (r.i1 - r.i0 + 1) };
   });
 }
+
+export const PAUSE = { stay: 1.5, between: 6, inWord: 20 };
+/**
+ * Lines known words up with the recording in which they were heard, from its start to its end.
+ * reading: the built-in voice saying the words. pauses: seconds where a long pause was cut out of the sound. Returns [from, to] in seconds for every word.
+ */
+export function timeWords(pcm, db, reading, pauses = []) {
+  const vdb = levels(reading.pcm), vf = speechFrames(vdb), af = speechFrames(db), n = af.length >> 1, m = vf.length >> 1;
+  if (!n || !m) return reading.words.map(() => null);
+  const A = halve(features(pcm, af), af.length), B = halve(features(reading.pcm, vf), vf.length);
+  // A pause in the recording belongs between two words, best of all where the built-in voice pauses too.
+  const edge = new Float64Array(m).fill(PAUSE.inWord);
+  for (let t = 1, k = 0; t < m; t++) {
+    while (k < reading.words.length && reading.words[k] < vf[2 * t] * FRAME - 0.03) k++;
+    if (reading.words[k] < (vf[2 * t] + 2) * FRAME + 0.03) edge[t] = PAUSE.between;
+    if (vf[2 * t] - vf[2 * t - 2] > 6) edge[t] = 0;
+  }
+  const cost = new Float64Array(n * m).fill(1e9), step = new Uint8Array(n * m);
+  for (let i = 0; i < n; i++) {
+    const cutOut = i && pauses.some((p) => p / FRAME > af[2 * i - 2] && p / FRAME <= af[2 * i]);
+    const gap = cutOut ? 1 : i ? Math.min(1, Math.max(0, (af[2 * i] - af[2 * i - 2] - 7) / 12)) : 0;
+    for (let t = Math.max(0, m - 1 - 3 * (n - 1 - i)); t < m; t++) {
+      let d = 0;
+      for (let q = 0, a = i * NC, b = t * NC; q < NC; q++) { const x = A[a + q] - B[b + q]; d += x * x; }
+      let v = i ? 1e9 : t * 1.5, s = 0;
+      if (i) for (let k = 0; k <= Math.min(3, t); k++) { const c = cost[(i - 1) * m + t - k] + [PAUSE.stay, 0, PAUSE.stay, PAUSE.stay * 3][k] + (k ? edge[t] : PAUSE.inWord) * gap; if (c < v) { v = c; s = k; } }
+      cost[i * m + t] = v + Math.sqrt(d); step[i * m + t] = s;
+    }
+  }
+  const when = new Float64Array(m).fill(-1);
+  for (let i = n - 1, t = m - 1; i >= 0; t -= step[i * m + t], i--) when[t] = af[2 * i] * FRAME;
+  for (let t = m - 1, next = when[m - 1]; t >= 0; t--) if (when[t] < 0) when[t] = next; else next = when[t];
+  const starts = reading.words.map((s) => { let t = 0; while (t < m - 1 && (vf[2 * t] + 2) * FRAME <= s) t++; return when[t]; });
+  const end = (af[af.length - 1] + 1) * FRAME, loud = new Set(af);
+  return starts.map((from, k) => {
+    let to = Math.max(from + 0.04, starts[k + 1] ?? end);
+    for (let f = Math.ceil(from / FRAME) + 2; f * FRAME < to; f++) {        // a word ends where a real pause begins
+      let quiet = 0;
+      while (quiet < 10 && !loud.has(f + quiet)) quiet++;
+      if (quiet === 10) { to = f * FRAME; break; }
+    }
+    return [from, to];
+  });
+}

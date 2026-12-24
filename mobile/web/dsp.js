@@ -436,3 +436,36 @@ export function peaks(pcm) {
   for (let i = 0; i < pcm.length; i++) { const v = Math.abs(pcm[i]), k = Math.floor(i / step); if (v > out[k]) out[k] = v; }
   return out;
 }
+
+/** Pieces of at most `most` seconds, parted where it is quietest, for the speech engine. */
+export function pieces(db, duration, most = 20) {
+  const out = [];
+  let from = 0;
+  while (duration - from > most) {
+    let best = Infinity, cut = from + most;
+    for (let t = from + most * 0.4; t < from + most - 0.15; t += FRAME) {
+      let s = 0;
+      for (let k = -7; k <= 7; k++) s = Math.max(s, (db[Math.round(t / FRAME) + k] ?? -90) + 90);
+      s -= (t - from) * 0.4;                                              // later is a little better: longer pieces are understood better
+      if (s < best) { best = s; cut = t; }
+    }
+    out.push([from, cut]); from = cut;
+  }
+  out.push([from, duration]);
+  return out;
+}
+
+/** 48 kHz to the 16 kHz the speech engine listens to, as 16-bit samples. */
+export function to16k(pcm) {
+  const R = 24, taps = Float64Array.from({ length: 2 * R + 1 }, (_, i) => {
+    const k = i - R, x = Math.PI * k * 0.3;
+    return (k ? Math.sin(x) / x : 1) * 0.3 * (0.5 + 0.5 * Math.cos(Math.PI * k / (R + 1)));
+  });
+  const out = new Int16Array(Math.floor(pcm.length / 3));
+  for (let i = 0; i < out.length; i++) {
+    let s = 0;
+    for (let k = -R; k <= R; k++) s += (pcm[3 * i + k] || 0) * taps[k + R];
+    out[i] = Math.max(-1, Math.min(1, s)) * 32767;
+  }
+  return out;
+}

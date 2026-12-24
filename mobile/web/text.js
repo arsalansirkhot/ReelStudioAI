@@ -5,7 +5,8 @@ import { srcToOut, totalOf } from './dsp.js';
 export const FONTS = ['500 40px PoppinsReel', '800 40px PoppinsReel', '400 40px AntonReel'];
 const SUB_FONT = '500 {}px PoppinsReel, sans-serif', PUNCH_FONT = '400 {}px AntonReel, PoppinsReel, sans-serif', PUNCH_HINDI = '800 {}px PoppinsReel, sans-serif';
 export const wordsOf = (line) => line.split(/\s+/).filter(Boolean);
-export const wordKey = (line, k) => `${line}|${k}`;
+/** Names one word, for punch words. Transcribed lines can be corrected, so they go by number and not by their text. */
+export const wordKey = (script, line, k) => `${script.heard ? `#${line}` : script.lines[line]}|${k}`;
 const bare = (w) => w.replace(/^[^\p{L}\p{M}\p{N}]+|[^\p{L}\p{M}\p{N}]+$/gu, '');
 
 /** Every spoken script word that is still in the edit: {text, key, from, to} in the edited video's seconds. */
@@ -16,7 +17,7 @@ function spoken(script, keep) {
     take.words.forEach(([k, a, b]) => {
       const mid = (a + b) / 2, from = srcToOut(a, keep), to = srcToOut(b, keep);
       if (!bare(words[k]) || !keep.some(([x, y]) => mid >= x && mid < y)) return;
-      out.push({ text: words[k], key: wordKey(line, k), k, group, from, to });
+      out.push({ text: words[k], key: wordKey(script, take.line, k), k, group, from, to });
     });
   });
   return out.sort((a, b) => a.from - b.from);

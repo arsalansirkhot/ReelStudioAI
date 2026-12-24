@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import * as D from '../web/dsp.js';
 import * as F from '../web/frame.js';
 import * as S from '../web/script.js';
+import * as W from '../web/transcript.js';
 const turnedSize = F.turned({ width: 1920, height: 1080 }, 1);
 assert.deepEqual(turnedSize, { width: 1080, height: 1920 }); assert.deepEqual(F.outputSize(turnedSize, 720), [720, 1280]);
 const R = D.RATE, near = (a, b, e = 0.05) => assert.ok(Math.abs(a - b) <= e, `${a} vs ${b}`);
@@ -34,7 +35,7 @@ console.log('ok');
 {
   const T = await import('../web/text.js');
   const script = { lines: ["Horse's legs sank into the sand."], takes: [{ line: 0, from: 1, to: 4, words: [[0, 1, 1.5], [1, 1.5, 2], [2, 2, 2.5], [3, 2.5, 3], [4, 3, 3.4], [5, 3.4, 4]] }] };
-  const kept = [[0.9, 2.6], [2.9, 4.1]], key = (k) => T.wordKey(script.lines[0], k);
+  const kept = [[0.9, 2.6], [2.9, 4.1]], key = (k) => T.wordKey(script, 0, k);
   const subs = T.subtitlePlan(script, kept, { count: 3, plain: true });
   assert.deepEqual(subs.map((s) => s.text), ["horse's legs sank", 'the sand']);      // "into" was cut out of the video
   near(subs[0].from, 0.1); near(subs[1].from, 1.8);
@@ -60,3 +61,25 @@ console.log('text ok');
   assert.ok(worst < 1e-3, `cleaning changed the sound by ${worst}`);
 }
 console.log('cleaning ok');
+
+{
+  assert.equal('अपना काम करना है, नहीं तो वीडियो गिरता है।'.split(' ').map(W.roman).join(' '), 'apna kaam karna hai, nahi to video girta hai.');
+  assert.equal(W.unstick('haan bas ek ek baat baat baat baat baat hai'), 'haan bas ek ek baat hai');
+  const said = (t, d = 0.3) => t.split(' ').map((text, k) => ({ text, from: k * d, to: (k + 1) * d })), txt = (ws) => ws.map((w) => w.text).join(' ');
+  const script = "Good evening. Hazrat Suraqa bin Malik radiallahu anhu chased the Prophet sallallahu alaihi wasallam, greedy for the reward. Then he left.".split(' ');
+  let r = W.followScript(said('Hazrat Suraka bin Malik radi allahu anhu quickly chased the Prophet sallallahu alayhi wa sallam greedy for big reward'), script);
+  assert.equal(txt(r.words), 'Hazrat Suraqa bin Malik radiallahu anhu quickly chased the Prophet sallallahu alaihi wasallam, greedy for big reward.');
+  assert.ok(r.words.every((w, k) => w.to > w.from && (!k || w.from >= r.words[k - 1].from)));
+  r = W.followScript(said('something else that nobody wrote down before'), script); assert.equal(r.used, false);
+  const old = said('kal hum gao gaye the');
+  let e = W.retype(old, 'kal hum gaon gaye the'); assert.deepEqual(e.changed, [['gao', 'gaon']]); near(e.words[2].from, 0.6);
+  e = W.retype(old, 'kal hum sab gaon gaye'); assert.equal(txt(e.words), 'kal hum sab gaon gaye'); near(e.words[4].from, 0.9);
+  assert.deepEqual(e.words.map((w) => w.was), [0, 1, -1, -1, 3]);
+  e = W.retype(old, 'kal hum bhi gao gaye the'); assert.ok(e.words.every((w, k) => w.to > w.from && (!k || w.from >= e.words[k - 1].to - 1e-9)));
+  assert.equal(W.splitLines(said('a b c d e f g h i j k l m n o p q r s t')).flat().length, 20);
+  const db = new Float32Array(50 * 60).fill(-20); for (let k = 0; k < 12; k++) db.fill(-60, k * 250 + 200, k * 250 + 225);
+  const ps = D.pieces(db, 60); assert.ok(ps.every(([a, b]) => b - a <= 20 && b > a) && ps[ps.length - 1][1] === 60);
+  assert.ok(ps.slice(0, -1).every(([, b]) => db[Math.round(b * 50)] === -60));
+  assert.equal(D.to16k(tone(1, 0.5, 440)).length, 16000); assert.ok(Math.max(...D.to16k(tone(1, 0.5, 440)).slice(100, 900)) > 15500); assert.ok(Math.max(...D.to16k(tone(1, 0.5, 12000)).slice(100, 900)) < 200);
+}
+console.log('transcript ok');

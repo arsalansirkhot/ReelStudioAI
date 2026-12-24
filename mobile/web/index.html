@@ -11,7 +11,7 @@
 <body>
 <section id="start">
   <h1>MobileReelStudio</h1>
-  <p>Clean the sound, cut pauses and repeats, and zoom on sentences. Your video stays on this phone.</p>
+  <p>Clean the sound, cut pauses and repeats, then add subtitles and punch words. Your video stays on this phone.</p>
   <button class="main" id="pick">Choose a video</button>
   <p id="startMsg" role="status"></p>
 </section>
@@ -48,15 +48,6 @@
         <label class="slide" id="moveRow"><span>Move the picture</span><input type="range" id="move" min="0" max="100" step="1"></label>
       </div>
     </section>
-    <section data-tab="script" hidden>
-      <div class="choices" id="language" role="radiogroup" aria-label="Language of the script">
-        <button data-v="kokni">Kokni</button><button data-v="hindi">Hindi</button><button data-v="english">English</button>
-      </div>
-      <textarea id="scriptText" rows="7" aria-label="Your script" placeholder="Paste or type your script here. One sentence on each line works best. Hindi or English letters are both fine."></textarea>
-      <div class="pair"><button id="scriptOpen">Open .txt file</button><button id="scriptMatch" class="go">Match to video</button></div>
-      <p class="note" id="scriptNote" role="status"></p>
-      <ul id="scriptList"></ul>
-    </section>
     <section data-tab="pauses" hidden>
       <div class="choices" id="preset" role="radiogroup" aria-label="Pause removal">
         <button data-v="Off">Off</button><button data-v="Gentle">Gentle</button><button data-v="Normal">Normal</button><button data-v="Tight">Tight</button><button data-v="Aggressive">Fastest</button>
@@ -84,6 +75,53 @@
       </div>
       <ul id="manualList"></ul>
     </section>
+    <section data-tab="subs" hidden>
+      <h2>Language you speak in this video</h2>
+      <div class="choices" id="language" role="radiogroup" aria-label="Language you speak in this video">
+        <button data-v="kokni">Kokni</button><button data-v="hindi">Hindi</button><button data-v="english">English</button>
+      </div>
+      <h2>Your script, if you have one</h2>
+      <p class="note">The app writes down what you say, and uses your script for the spelling and for names.</p>
+      <textarea id="scriptText" rows="4" aria-label="Your script" placeholder="Paste your script here, or leave this empty."></textarea>
+      <button id="scriptOpen" class="wide">Open .txt file</button>
+      <div id="packBox" hidden>
+        <h2>Set up transcribing, once</h2>
+        <p class="note" id="packNote">Transcribing happens on your phone and needs the speech pack: a 564 MB download that takes about 1 GB on the phone. Use Wi-Fi.</p>
+        <div class="pair"><button id="packGet">1. Download it</button><button id="packOpen">2. Choose the file</button></div>
+      </div>
+      <button id="transcribe" class="main">Transcribe</button>
+      <button id="scriptMatch" class="wide">Use only my script, do not transcribe</button>
+      <p class="note" id="scriptNote" role="status"></p>
+      <ul id="scriptList"></ul>
+      <button id="forget" class="quiet" hidden></button>
+      <button id="packRemove" class="quiet" hidden>Remove the speech pack (1 GB)</button>
+      <div id="subTools" hidden>
+        <h2>How the subtitles look</h2>
+        <label class="switch"><span>Show subtitles</span><input type="checkbox" id="subsOn"></label>
+        <p class="note">Drag the subtitles on the video to place them.</p>
+        <label class="slide"><span>Subtitle size <b id="subSizeV"></b></span><input type="range" id="subSize" min="2.5" max="10" step="0.1"></label>
+        <label class="slide"><span>Words at a time <b id="subCountV"></b></span><input type="range" id="subCount" min="1" max="8" step="1"></label>
+        <div class="choices" id="subPlain" role="radiogroup" aria-label="Letters in the subtitles">
+          <button data-v="1">small letters, no marks</button><button data-v="0">As written</button>
+        </div>
+      </div>
+    </section>
+    <section data-tab="punch" hidden>
+      <div id="noText">
+        <p class="note">Punch words are picked from your subtitles. Transcribe the video first.</p>
+        <button id="goSubs" class="main">Go to subtitles</button>
+      </div>
+      <div id="textTools" hidden>
+        <p class="note">Tap the words that should show big and red. Words next to each other show together. Drag a punch word on the video to place it.</p>
+        <div id="wordList"></div>
+        <label class="slide"><span>Punch word size <b id="punchSizeV"></b></span><input type="range" id="punchSize" min="5" max="30" step="0.5"></label>
+        <h2>When I drag a punch word, move</h2>
+        <div class="choices" id="punchEach" role="radiogroup" aria-label="What dragging a punch word moves">
+          <button data-v="0">All punch words</button><button data-v="1">Only that one</button>
+        </div>
+        <button id="resetPlaces" class="wide">Put text back in its usual place</button>
+      </div>
+    </section>
     <section data-tab="zoom" hidden>
       <div class="choices" id="zoomMode" role="radiogroup" aria-label="Which sentences zoom">
         <button data-v="none">None</button><button data-v="other">Every other</button><button data-v="all">Every one</button>
@@ -96,30 +134,6 @@
       <h2>Sentences</h2>
       <ul id="sentenceList"></ul>
     </section>
-    <section data-tab="text" hidden>
-      <div id="noText">
-        <p class="note">Subtitles and punch words come from your script. Add it and match it to the video first.</p>
-        <button id="goScript" class="main">Add your script</button>
-      </div>
-      <div id="textTools" hidden>
-        <label class="switch"><span>Show subtitles</span><input type="checkbox" id="subsOn"></label>
-        <p class="note">Drag the subtitles or a punch word on the video to place it.</p>
-        <label class="slide"><span>Subtitle size <b id="subSizeV"></b></span><input type="range" id="subSize" min="2.5" max="10" step="0.1"></label>
-        <label class="slide"><span>Words at a time <b id="subCountV"></b></span><input type="range" id="subCount" min="1" max="8" step="1"></label>
-        <div class="choices" id="subPlain" role="radiogroup" aria-label="Letters in the subtitles">
-          <button data-v="1">small letters, no marks</button><button data-v="0">As in the script</button>
-        </div>
-        <h2>Punch words</h2>
-        <p class="note" id="punchNote"></p>
-        <div id="wordList"></div>
-        <label class="slide"><span>Punch word size <b id="punchSizeV"></b></span><input type="range" id="punchSize" min="5" max="30" step="0.5"></label>
-        <h2>When I drag a punch word, move</h2>
-        <div class="choices" id="punchEach" role="radiogroup" aria-label="What dragging a punch word moves">
-          <button data-v="0">All punch words</button><button data-v="1">Only that one</button>
-        </div>
-        <button id="resetPlaces" class="wide">Put text back in its usual place</button>
-      </div>
-    </section>
     <section data-tab="export" hidden>
       <div class="choices" id="size" role="radiogroup" aria-label="Video size">
         <button data-v="1080">1080p</button><button data-v="720">720p</button><button data-v="0">Original</button>
@@ -128,9 +142,10 @@
       <button class="main" id="export">Save video</button>
       <div id="done" hidden><p id="doneMsg" role="status"></p><button class="wide" id="share">Share</button></div>
     </section>
+    <button id="next" class="wide"></button>
   </div>
   <nav id="tabs">
-    <button data-tab="noise">Noise</button><button data-tab="script">Script</button><button data-tab="pauses">Pauses</button><button data-tab="repeats">Repeats</button><button data-tab="zoom">Zoom</button><button data-tab="text">Text</button><button data-tab="export">Save</button>
+    <button data-tab="noise"><b>1</b>Audio</button><button data-tab="pauses"><b>2</b>Pauses</button><button data-tab="repeats"><b>3</b>Repeats</button><button data-tab="subs"><b>4</b>Subtitles</button><button data-tab="punch"><b>5</b>Punch</button><button data-tab="zoom"><b>+</b>Zoom</button><button data-tab="export"><b>✓</b>Save</button>
   </nav>
 </main>
 

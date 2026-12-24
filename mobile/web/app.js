@@ -1,6 +1,7 @@
 import * as D from './dsp.js';
 import { drawBackdrop, outputSize, place, ratioOf, turned, turning } from './frame.js';
 import { FONTS, current, drawText, punchPlan, subtitlePlan, wordKey, wordsOf } from './text.js';
+import { alike, retype, skeleton } from './transcript.js';
 import { Picture } from './picture.js';
 import { openVideo, readAudio, exportVideo, BufferTarget, StreamTarget } from './export.js';
 
@@ -30,6 +31,10 @@ const tick = (p) => { $('busyBar').value = p; };
 let toastTimer;
 function toast(msg) { $('toast').textContent = msg; $('toast').hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => { $('toast').hidden = true; }, 5000); }
 
+/** Small things kept between videos: the language, and spellings learned from corrections. */
+const remembered = (key) => { try { return JSON.parse(localStorage.getItem(key)); } catch { return null; } };
+const remember = (key, value) => { try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) { console.error(e); } };
+
 // ---------------------------------------------------------------- the edit
 // All cuts are kept in the original video's seconds, so any choice can be changed later without redoing others.
 const HOME = { sub: { x: 0.5, y: 0.91 }, punch: { x: 0.5, y: 0.33 } };         // as in the sample video
@@ -37,7 +42,7 @@ const usualSize = ({ width, height }) => (width > height ? 3.6 : 5.2);
 const defaults = () => ({
   clean: false, strength: 'natural', preset: 'Normal', ...D.CUT_PRESETS.Normal, offsetDb: -22,
   likeness: 0.7, accepted: [], manual: [], zoomMode: 'other', flips: [], zoomStyle: 'slow', amount: 15, focus: 35, size: 1080,
-  turn: 0, shape: 'original', fill: true, move: 50, script: { text: '', language: 'kokni', lines: [], takes: [] },
+  turn: 0, shape: 'original', fill: true, move: 50, script: { text: '', language: remembered('language') || 'kokni', heard: false, lines: [], takes: [], notes: [] },
   subs: true, subSize: 0, subCount: 4, subPlain: true, subAt: { ...HOME.sub },
   chosen: [], punchSize: 16, punchAt: { ...HOME.punch }, punchPlaces: {}, punchEach: false,
 });
@@ -296,24 +301,23 @@ function endDrag() {
   if (moved) { history.push(before); refresh(); } else showText();
 }
 
-function drawTextTab() {
-  const ready = S.script.takes.length > 0;
-  $('noText').hidden = ready; $('textTools').hidden = !ready;
+function drawTextTabs() {
+  const { lines, takes } = S.script, ready = takes.length > 0;
+  $('noText').hidden = ready; $('textTools').hidden = $('subTools').hidden = !ready;
   if (!ready) return;
   $('subsOn').checked = S.subs;
   for (const [id, unit] of [['subSize', '%'], ['subCount', ''], ['punchSize', '%']]) { $(id).value = S[id]; $(`${id}V`).textContent = `${S[id]}${unit}`; }
   choose('subPlain', S.subPlain ? 1 : 0); choose('punchEach', S.punchEach ? 1 : 0);
-  $('punchNote').textContent = 'Tap the words that should show big and red. Words next to each other show together.';
-  const heard = S.script.lines.filter((l, k) => S.script.takes.some((t) => t.line === k));
-  $('wordList').replaceChildren(...[...new Set(heard)].map((line) => {
-    const box = document.createElement('div');
+  $('wordList').replaceChildren(...lines.map((line, n) => {
+    const box = document.createElement('div'), mine = takes.filter((t) => t.line === n);
     box.className = 'words';
+    if (!mine.length) box.hidden = true;
     wordsOf(line).forEach((w, k) => {
-      const b = document.createElement('button'), key = wordKey(line, k), on = S.chosen.includes(key);
+      const b = document.createElement('button'), key = wordKey(S.script, n, k), on = S.chosen.includes(key);
       b.textContent = w; b.setAttribute('aria-pressed', String(on));
       b.addEventListener('click', () => {
         change((s) => { s.chosen = on ? s.chosen.filter((c) => c !== key) : [...s.chosen, key]; });
-        const times = S.script.takes.filter((t) => S.script.lines[t.line] === line).flatMap((t) => t.words.filter((x) => x[0] === k)).map((x) => D.srcToOut((x[1] + x[2]) / 2, keep));
+        const times = mine.flatMap((t) => t.words.filter((x) => x[0] === k)).map((x) => D.srcToOut((x[1] + x[2]) / 2, keep));
         if (!on && times.length) { P.stop(); P.pos = Math.min(times[times.length - 1], D.totalOf(keep) - 0.05); P.show(true); }   // show it straight away
       });
       box.append(b);
@@ -408,7 +412,7 @@ function draw() {
   choose('ratio', S.shape); choose('fill', S.fill ? 1 : 0); $('move').value = S.move;
   $('shape').textContent = S.shape === 'original' ? 'Shape' : `Shape ${S.shape}`;
   $('fitting').hidden = S.shape === 'original'; $('moveRow').hidden = !S.fill;
-  drawScript(); drawTextTab(); layoutFrame();
+  drawScript(); drawTextTabs(); layoutFrame();
 
   choose('size', S.size);
   const [w, h] = outputSize(view(), S.size, S.shape, S.fill);
@@ -424,14 +428,17 @@ function retime(take, from, to) {
 }
 
 function drawScript() {
-  const { text, language, lines, takes } = S.script, box = $('scriptText');
+  const { text, language, lines, takes } = S.script, box = $('scriptText'), pack = !phone || phone.packReady();
   choose('language', language);
   if (document.activeElement !== box) box.value = text;
+  $('packBox').hidden = pack; $('transcribe').hidden = !pack; $('packRemove').hidden = !phone || !pack;
+  $('transcribe').textContent = S.script.heard ? 'Transcribe again' : 'Transcribe';
+  $('scriptMatch').hidden = !text.trim();
+  const learned = Object.keys(spellings()).length;
+  $('forget').hidden = !learned; $('forget').textContent = `Forget ${learned} learned ${learned === 1 ? 'spelling' : 'spellings'}`;
+  if (S.script.heard) return drawHeard();
   const heard = new Set(takes.map((t) => t.line)), missing = lines.length - heard.size;
-  $('scriptNote').textContent = !takes.length
-    ? 'The app finds each sentence of your script in the video. It then suggests cutting earlier takes, and zooms on real sentences. The Text tab uses it for subtitles and punch words.'
-    : `${heard.size} of ${lines.length} sentences found.${missing ? ' The ones not found may have been left out or said differently.' : ''} Press Play to check. If a sentence starts at the wrong place, go to where it starts and press Starts here.`;
-  $('scriptMatch').textContent = takes.length ? 'Match again' : 'Match to video';
+  $('scriptNote').textContent = !takes.length ? '' : `${heard.size} of ${lines.length} sentences found.${missing ? ' The ones not found may have been left out or said differently.' : ''} Press Play to check. If a sentence starts at the wrong place, go to where it starts and press Starts here.`;
   const rows = [];
   lines.forEach((l, k) => {
     if (!heard.has(k)) return rows.push([k, row(l, 'not found in the video')]);
@@ -450,6 +457,125 @@ function drawScript() {
   $('scriptList').replaceChildren(...rows.map((r) => r[1]));
 }
 
+const spellings = () => remembered('spellings')?.[S.script.language] || {};
+/** A corrected word is spelled that way from now on. Only spellings count, not a different word put in its place. */
+function learn(pairs) {
+  const all = remembered('spellings') || {}, mine = (all[S.script.language] ??= {});
+  const bare = (w) => w.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
+  for (const [from, to] of pairs.map((p) => p.map(bare))) {
+    const key = from.toLowerCase();
+    if (key.length < 4 || !to || key === to.toLowerCase() || alike(skeleton(from), skeleton(to)) < 0.5) continue;
+    for (const k of Object.keys(mine)) if (mine[k].toLowerCase() === key) mine[k] = to;
+    mine[key] = to;
+    for (const k of Object.keys(mine)) if (k === mine[k].toLowerCase()) delete mine[k];   // changed back
+  }
+  remember('spellings', all);
+}
+
+let editing = null;                                                        // the line that is being corrected
+function drawHeard() {
+  const { lines, takes, notes } = S.script, total = notes.filter((n) => n?.script).length;
+  $('scriptNote').textContent = takes.length
+    ? `Check the lines and press Edit to correct one. ${total ? `Your script was used for ${total} of ${takes.length} lines.` : S.script.text.trim() ? 'None of it sounded like your script, so your script was not used.' : 'Your corrections are remembered for the next video.'}`
+    : 'No speech was heard in this video.';
+  if (editing !== null && document.activeElement?.closest?.('.edit')) return;   // do not take the line away while typing
+  $('scriptList').replaceChildren(...takes.map((t) => {
+    if (editing === t.line) return editRow(t);
+    const li = row(lines[t.line], clockText(D.srcToOut(t.from, keep)), ['Play', '', () => hear(t.from - 0.06, t.to + 0.1)], ['Edit', '', () => { editing = t.line; draw(); $('scriptList').querySelector('.edit input')?.focus(); }]);
+    const swapped = notes[t.line]?.swapped;
+    if (swapped?.length) { const m = document.createElement('mark'); m.textContent = ` From your script. The app heard: ${swapped.join(', ')}`; li.querySelector('small').append(m); }
+    return li;
+  }));
+}
+function editRow(take) {
+  const li = document.createElement('li'), input = document.createElement('input'), pair = document.createElement('div');
+  li.className = 'edit'; pair.className = 'pair'; input.value = S.script.lines[take.line]; input.setAttribute('aria-label', 'Correct this line'); input.enterKeyHint = 'done';
+  const button = (label, cls, fn) => { const b = document.createElement('button'); b.textContent = label; b.className = cls; b.addEventListener('click', fn); pair.append(b); };
+  const close = () => { input.blur(); editing = null; };
+  const store = () => { const v = input.value; close(); correct(take.line, v); };
+  button('Hear it', '', () => hear(take.from - 0.06, take.to + 0.1));
+  button('Cancel', '', () => { close(); draw(); });
+  button('Save line', 'go', store);
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') store(); });
+  li.append(input, pair);
+  return li;
+}
+/** Puts the corrected text in a line. An empty line is taken out of the subtitles. */
+function correct(line, value) {
+  const now = value.trim().replace(/\s+/g, ' ');
+  if (now === S.script.lines[line]) return draw();
+  const take = S.script.takes.find((t) => t.line === line), old = wordsOf(S.script.lines[line]);
+  const { words, changed } = now ? retype(take.words.map(([k, from, to]) => ({ text: old[k], from, to })), now) : { words: [], changed: [] };
+  learn(changed);
+  change((s) => {
+    const mine = s.script.takes.findIndex((t) => t.line === line), before = (key) => key.startsWith(`#${line}|`);
+    const moved = new Map(words.map((w, k) => [wordKey(s.script, line, w.was), wordKey(s.script, line, k)]));
+    s.chosen = s.chosen.flatMap((c) => (before(c) ? moved.get(c) || [] : c));
+    s.punchPlaces = Object.fromEntries(Object.entries(s.punchPlaces).flatMap(([c, p]) => (before(c) ? (moved.has(c) ? [[moved.get(c), p]] : []) : [[c, p]])));
+    s.script.lines[line] = now; s.script.notes[line] = { ...s.script.notes[line], swapped: [] };
+    if (now) s.script.takes[mine].words = words.map((w, k) => [k, w.from, w.to]); else s.script.takes.splice(mine, 1);
+  });
+}
+
+// The speech engine is on the Android side: one piece goes in, onHeard brings its text back.
+const listening = new Map();
+let piece = 0;
+window.onHeard = ({ id, text, lang, error }) => { const w = listening.get(id); listening.delete(id); error ? w?.no(new Error(error)) : w?.ok({ text, lang }); };
+const listen = (data, languages) => new Promise((ok, no) => {
+  listening.set(++piece, { ok, no });
+  const id = piece;
+  b64(new Uint8Array(data.buffer)).then((s) => phone.hear(id, s, languages), no);
+});
+// People who speak Kokni or Hindi say whole sentences in English too, so each piece may be either. The engine does not
+// know Kokni; its Hindi is much better than its Marathi, and comes closer.
+const MAYBE = { kokni: 'hi,en', hindi: 'hi,en', english: 'en' };
+
+async function transcribe() {
+  $('scriptText').blur();
+  if (!phone?.hear) return toast('Transcribing works in the Android app.');
+  if (!keep.length) return toast('Everything is cut. Lower a setting or press Undo.');
+  const { text, language } = S.script, edit = keep, mine = V;
+  let stopped = false;
+  const stop = () => { stopped = true; busy('Stopping…'); };
+  P.stop(); phone.awake(true); busy('Getting ready to listen…', stop);
+  try {
+    const pcm = D.cutAudio(sound().pcm, edit), { parts } = await run('cutUp', { pcm }), heard = [];
+    for (const { from, to, data } of parts) {
+      busy(`Writing down what you say… ${clockText(from)} of ${clockText(D.totalOf(edit))}`, stop); tick(from / D.totalOf(edit));
+      heard.push({ from, to, ...await listen(data, MAYBE[language]) });
+      if (stopped || V !== mine) return;
+    }
+    busy('Placing every word…');
+    const pauses = edit.slice(1).map(([from], k) => ({ at: D.srcToOut(from, edit), length: from - edit[k][1] }));
+    const { lines } = await run('transcript', { pcm, heard, script: text, language, fixes: spellings(), pauses }, tick);
+    // From the edited sound back to the original video, inside the part where the word begins.
+    const place = (w) => {
+      const mid = D.outToSrc((w.from + w.to) / 2, edit), [a, b] = edit.find(([x, y]) => mid >= x && mid < y) || edit[edit.length - 1];
+      const start = D.srcToOut(a, edit), at = (t) => Math.min(b, Math.max(a, a + t - start));
+      return [at(w.from), Math.max(at(w.to), at(w.from) + 0.02)];
+    };
+    editing = null;
+    change((s) => {
+      s.chosen = []; s.punchPlaces = {}; s.subs = true;
+      s.script = {
+        text, language, heard: true, lines: lines.map((l) => l.words.map((w) => w.text).join(' ')), notes: lines.map(({ script, swapped }) => ({ script, swapped })),
+        takes: lines.map((l, line) => { const words = l.words.map((w, k) => [k, ...place(w)]); return { line, from: words[0][1], to: words[words.length - 1][2], part: 1, score: 0, words }; }),
+      };
+    });
+    if (language !== 'english' && heard.every((h) => h.lang === 'en')) toast('This video sounds like English. Choose English and transcribe again if so.');
+  } catch (e) { console.error(e); toast(`The video could not be transcribed: ${e.message}`); }
+  finally { phone.hearDone(); busy(); phone.awake(false); }
+}
+
+/** News about the speech pack from the Android side. */
+window.onPack = ({ part, ready, error }) => {
+  if (part !== undefined) { phone.awake(true); if ($('busy').hidden || !part) busy('Setting up the speech pack. This takes a minute or two…'); tick(part); return; }
+  phone.awake(false); busy();
+  if (error) toast(`The speech pack could not be set up: ${error}. Check that the download finished, then choose the file again.`);
+  else toast(ready ? 'Transcribing is ready. You can delete the downloaded file now.' : 'The speech pack was removed.');
+  if (V) draw();
+};
+
 async function matchScript() {
   $('scriptText').blur();
   const { text, language } = S.script;
@@ -457,7 +583,7 @@ async function matchScript() {
   P.stop(); phone?.awake(true); busy('Matching your script to the video…');
   try {
     const { lines, takes } = await run('match', { ...sound(), text, language }, tick);
-    change((s) => { s.script = { text, language, lines, takes }; });
+    change((s) => { s.script = { text, language, heard: false, lines, takes, notes: [] }; });
     if (!takes.length) toast('No sentence of the script was found in this video.');
   } catch (e) { console.error(e); toast(`The script could not be matched: ${e.message}`); }
   finally { busy(); phone?.awake(false); }
@@ -575,10 +701,16 @@ async function save() {
 }
 
 // ---------------------------------------------------------------- controls
+// The order of work. Shape is not a step; it opens from its own button.
+const STEPS = [['noise'], ['pauses', 'Remove pauses'], ['repeats', 'Remove repeats'], ['subs', 'Subtitles'], ['punch', 'Punch words'], ['zoom', 'Zoom'], ['export', 'Save']];
+let tab = 'noise';
 function openTab(name) {
   if (sel && name !== 'repeats') $('selCancel').click();
+  tab = name;
   for (const s of document.querySelectorAll('#panels > section')) s.hidden = s.dataset.tab !== name;
   for (const b of $('tabs').children) b.setAttribute('aria-current', String(b.dataset.tab === name));
+  const next = STEPS[STEPS.findIndex(([n]) => n === name) + 1];
+  $('next').hidden = name === 'shape' || !next; if (next) $('next').textContent = `Next: ${next[1]}`;
   $('panels').scrollTop = 0;
 }
 const onChoice = (id, fn) => $(id).addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) fn(b.dataset.v); });
@@ -638,7 +770,16 @@ onChoice('zoomStyle', (v) => change((s) => { s.zoomStyle = v; }));
 onSlide('amount', (s, v) => { s.amount = v; });
 onSlide('focus', (s, v) => { s.focus = v; });
 onChoice('size', (v) => change((s) => { s.size = Number(v); }));
-$('goScript').onclick = () => openTab('script');
+$('goSubs').onclick = () => openTab('subs');
+$('transcribe').onclick = transcribe;
+$('packGet').onclick = () => { const e = phone.packGet(); toast(e ? `The download could not be opened: ${e}` : 'When the download has finished, come back and press Choose the file.'); };
+$('packOpen').onclick = () => { const e = phone.packOpen(); if (e) toast(`The file could not be chosen: ${e}`); };
+$('packRemove').onclick = () => phone.packRemove();
+$('forget').onclick = () => { const all = remembered('spellings') || {}; delete all[S.script.language]; remember('spellings', all); draw(); };
+$('next').onclick = () => openTab(STEPS[STEPS.findIndex(([name]) => name === tab) + 1][0]);
+// Correcting a line needs the room of the video too, like typing the script.
+$('scriptList').addEventListener('focusin', (e) => { if (e.target.matches('.edit input')) { clearTimeout(typing); document.body.classList.add('typing'); } });
+$('scriptList').addEventListener('focusout', (e) => { if (e.target.matches('.edit input')) typing = setTimeout(() => document.body.classList.remove('typing'), 300); });
 $('subsOn').onchange = (e) => change((s) => { s.subs = e.target.checked; });
 for (const id of ['subSize', 'subCount', 'punchSize']) onSlide(id, (s, v) => { s[id] = v; });
 onChoice('subPlain', (v) => change((s) => { s.subPlain = v === '1'; }));
@@ -655,12 +796,12 @@ $('shape').onclick = () => openTab('shape');
 onChoice('ratio', (v) => change((s) => { s.shape = v; }));
 onChoice('fill', (v) => change((s) => { s.fill = v === '1'; }));
 onSlide('move', (s, v) => { s.move = v; });
-onChoice('language', (v) => change((s) => { s.script.language = v; }));
+onChoice('language', (v) => { remember('language', v); change((s) => { s.script.language = v; }); });
 let typing;
 $('scriptText').onfocus = () => { clearTimeout(typing); document.body.classList.add('typing'); };
 // The video comes back a moment later, so the button being tapped does not move away under the finger.
 $('scriptText').onblur = () => { typing = setTimeout(() => document.body.classList.remove('typing'), 300); };
-$('scriptText').oninput = () => { S.script.text = $('scriptText').value; };
+$('scriptText').oninput = () => { S.script.text = $('scriptText').value; $('scriptMatch').hidden = !S.script.text.trim(); };
 $('scriptOpen').onclick = () => $('textFile').click();
 $('textFile').onchange = async () => {
   const f = $('textFile').files[0]; $('textFile').value = '';
@@ -668,7 +809,6 @@ $('textFile').onchange = async () => {
   if (f.size > 200000) return toast('This file is too large for a script. Choose a plain .txt file.');
   const text = await readText(f);
   change((s) => { s.script.text = text; });
-  matchScript();
 };
 $('scriptMatch').onclick = matchScript;
 $('export').onclick = save;
@@ -719,7 +859,7 @@ window.onHide = () => { if (P.playing) { P.stop(); P.show(true); } };       // a
 document.addEventListener('visibilitychange', () => { if (document.hidden) window.onHide(); });
 /** Android's Back button: true means the app dealt with it. */
 window.onBack = () => {
-  if (document.body.classList.contains('typing')) { $('scriptText').blur(); return true; }
+  if (document.body.classList.contains('typing')) { document.activeElement.blur(); return true; }
   if (!$('busy').hidden) { if (!$('busyCancel').hidden) $('busyCancel').click(); return true; }
   if (P.playing) { P.stop(); return true; }
   if (sel) { $('selCancel').click(); return true; }

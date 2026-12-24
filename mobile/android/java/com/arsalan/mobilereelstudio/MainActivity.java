@@ -1,10 +1,12 @@
 package com.arsalan.mobilereelstudio;
 
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.ContentValues;
 import android.content.Intent;
+import android.content.res.AssetFileDescriptor;
 import android.net.Uri;
 import android.os.Bundle;
 import android.provider.MediaStore;
@@ -27,22 +29,31 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.RandomAccessFile;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+import org.json.JSONObject;
 
 /** Shows the app's own pages, opens the video picker and puts finished videos in the gallery. */
 public class MainActivity extends Activity {
     /** Reserved by Google for pages packed inside an app; it never reaches the internet. */
     private static final String HOST = "appassets.androidplatform.net";
-    private static final int PICK_VIDEO = 1;
+    private static final int PICK_VIDEO = 1, PICK_PACK = 2;
     private WebView web;
     private ValueCallback<Uri[]> picker;
+    private Speech speech;
+    /** The speech engine is used from this one thread only. */
+    private final ExecutorService listener = Executors.newSingleThreadExecutor();
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        speech = new Speech(new File(getNoBackupFilesDir(), "speech"));
         web = new WebView(this);
         web.setBackgroundColor(0xff16211f);
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
+        s.setDomStorageEnabled(true);
         s.setMediaPlaybackRequiresUserGesture(false);
         s.setAllowFileAccess(false);
         s.setTextZoom(100);
@@ -62,6 +73,8 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         web.destroy();
+        web = null;
+        listener.shutdown();
         super.onDestroy();
     }
 
@@ -77,10 +90,68 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
+        if (request == PICK_PACK) {
+            if (result == RESULT_OK && data != null && data.getData() != null) unpack(data.getData());
+            return;
+        }
         if (request != PICK_VIDEO || picker == null) return;
         Uri uri = result == RESULT_OK && data != null ? data.getData() : null;
         picker.onReceiveValue(uri == null ? null : new Uri[] {uri});
         picker = null;
+    }
+
+    /** Calls a function of the page with one object. */
+    private void tell(final String function, final JSONObject what) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (web != null) web.evaluateJavascript("window." + function + "(" + what + ")", null);
+            }
+        });
+    }
+
+    private static JSONObject object(Object... pairs) {
+        try {
+            JSONObject o = new JSONObject();
+            for (int i = 0; i < pairs.length; i += 2) o.put((String) pairs[i], pairs[i + 1]);
+            return o;
+        } catch (org.json.JSONException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private void unpack(final Uri file) {
+        tell("onPack", object("part", 0));
+        listener.execute(new Runnable() {
+            @Override
+            public void run() {
+                try (AssetFileDescriptor from = getContentResolver().openAssetFileDescriptor(file, "r")) {
+                    if (from == null) throw new IOException("the file could not be read");
+                    final long size = Math.max(1, from.getLength());
+                    try (InputStream in = from.createInputStream()) {
+                        speech.unpack(in, new Speech.Progress() {
+                            private int last;
+
+                            @Override
+                            public void at(long bytes) {
+                                int part = (int) (100 * bytes / size);
+                                if (part <= last) return;
+                                last = part;
+                                tell("onPack", object("part", Math.min(1, part / 100.0)));
+                            }
+                        });
+                    }
+                    tell("onPack", object("ready", true));
+                } catch (IOException | RuntimeException e) {
+                    tell("onPack", object("error", reason(e)));
+                }
+            }
+        });
+    }
+
+    private static String reason(Throwable e) {
+        String m = e.getMessage();
+        return m != null && m.contains("ENOSPC") ? "the phone is out of storage" : m == null ? e.toString() : m;
     }
 
     private class Chooser extends WebChromeClient {
@@ -228,9 +299,75 @@ public class MainActivity extends Activity {
             });
         }
 
-        private String reason(Exception e) {
-            String m = e.getMessage();
-            return m != null && m.contains("ENOSPC") ? "the phone is out of storage" : m == null ? e.toString() : m;
+        /** Is the speech pack on this phone? */
+        @JavascriptInterface
+        public boolean packReady() {
+            return speech.ready();
+        }
+
+        /** Opens the download in the phone's browser, because this app itself has no internet access. */
+        @JavascriptInterface
+        public String packGet() {
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(Speech.PACK)));
+                return null;
+            } catch (ActivityNotFoundException e) {
+                return "no browser was found";
+            }
+        }
+
+        /** Lets the person choose the downloaded file. The page hears about it through onPack. */
+        @JavascriptInterface
+        public String packOpen() {
+            try {
+                startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), PICK_PACK);
+                return null;
+            } catch (ActivityNotFoundException e) {
+                return "no file app was found";
+            }
+        }
+
+        @JavascriptInterface
+        public void packRemove() {
+            listener.execute(new Runnable() {
+                @Override
+                public void run() {
+                    speech.remove();
+                    tell("onPack", object("ready", false));
+                }
+            });
+        }
+
+        /** Writes down one piece of speech. The page gets the answer through onHeard. */
+        @JavascriptInterface
+        public void hear(final int id, final String base64, final String languages) {
+            listener.execute(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        if (!speech.awake()) {
+                            ActivityManager.MemoryInfo memory = new ActivityManager.MemoryInfo();
+                            ((ActivityManager) getSystemService(ACTIVITY_SERVICE)).getMemoryInfo(memory);
+                            if (memory.availMem < 1700L << 20) throw new IOException("the phone is low on memory. Close other apps and try again");
+                        }
+                        String[] r = speech.hear(Base64.decode(base64, Base64.DEFAULT), languages);
+                        tell("onHeard", object("id", id, "text", r[0], "lang", r[1]));
+                    } catch (IOException | RuntimeException | LinkageError e) {
+                        tell("onHeard", object("id", id, "error", reason(e)));
+                    }
+                }
+            });
+        }
+
+        /** Frees the memory the speech engine used. */
+        @JavascriptInterface
+        public void hearDone() {
+            listener.execute(new Runnable() {
+                @Override
+                public void run() {
+                    speech.close();
+                }
+            });
         }
     }
 }

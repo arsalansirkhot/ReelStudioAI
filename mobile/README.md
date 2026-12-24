@@ -7,3 +7,7 @@ A separate Android app (Android 10 or newer): clean noise, remove pauses, remove
 - `build.sh`: builds the APK. The third-party parts are downloaded by npm with fixed versions, not stored here.
 
 Third-party parts: Poppins and Anton fonts (OFL), eSpeak NG (GPL-3.0, reads the script so it can be lined up with the voice), DeepFilterNet3 (MIT/Apache-2.0), Mediabunny and its AAC encoder (MPL-2.0, the encoder contains FFmpeg code).
+
+## Transcribing
+
+`Speech.java` runs OpenAI's Whisper large-v3-turbo on the phone with sherpa-onnx (`build.sh` fetches the library). The 1 GB of Whisper files are not in the app: the person downloads one file in the browser, once, and picks it in the app, so the app still needs no internet permission. `web/transcript.js` turns the result into English letters, takes over the script's spelling, learns spellings from corrections, and breaks lines. `timeWords` in `web/script.js` finds when each word is said. Whisper does not know Kokni; it is heard as Hindi.
