@@ -1,6 +1,6 @@
 // Reads the original file straight from the phone and writes the edited MP4. Nothing is uploaded.
 import * as MB from './vendor/mediabunny.min.mjs';
-import { RATE, cutAudio, zoomAt } from './dsp.js';
+import { RATE, cutAudio, toMono, zoomAt } from './dsp.js';
 import { drawText } from './text.js';
 import { drawBackdrop, outputSize, place, turned, turning } from './frame.js';
 
@@ -19,15 +19,17 @@ export async function openVideo(file) {
 
 /** Whole soundtrack as 48 kHz mono, placed by its timestamps so it stays lined up with the picture. */
 export async function readAudio(src, onProgress) {
-  const rate = await src.audio.getSampleRate(), pcm = new Float32Array(Math.ceil(src.duration * rate) + 1);
+  const rate = await src.audio.getSampleRate(), size = Math.ceil(src.duration * rate) + 1;
+  const sides = [new Float32Array(size), null];
   for await (const { buffer, timestamp } of new MB.AudioBufferSink(src.audio).buffers()) {
-    const at = Math.round(timestamp * rate), n = buffer.numberOfChannels;
-    for (let c = 0; c < n; c++) {
-      const ch = buffer.getChannelData(c);
-      for (let i = Math.max(0, -at); i < ch.length && at + i < pcm.length; i++) pcm[at + i] += ch[i] / n;
+    const at = Math.round(timestamp * rate), skip = Math.max(0, -at);
+    for (let c = 0; c < Math.min(2, buffer.numberOfChannels); c++) {
+      sides[c] ??= new Float32Array(size);
+      if (at < size) sides[c].set(buffer.getChannelData(c).subarray(skip, skip + size - Math.max(0, at)), Math.max(0, at));
     }
     onProgress(timestamp / src.duration);
   }
+  const pcm = sides[1] ? toMono(sides[0], sides[1]) : sides[0];
   if (rate === RATE) return pcm;
   const ctx = new OfflineAudioContext(1, Math.ceil(src.duration * RATE), RATE), node = ctx.createBufferSource();
   const buf = ctx.createBuffer(1, pcm.length, rate);

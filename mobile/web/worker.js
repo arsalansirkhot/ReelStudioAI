@@ -1,4 +1,4 @@
-import { levels, findRepeats, denoise, finishVoice, loudness } from './dsp.js';
+import { CLEANING, peaks, levels, findRepeats, denoise, finishVoice, loudness } from './dsp.js';
 import { createVoice, matchScript, readAloud, sentences } from './script.js';
 import { DeepFilter } from './vendor/deepfilter.mjs';
 
@@ -11,13 +11,13 @@ const jobs = {
     const takes = matchScript(pcm, db, readAloud(lines, language, voice), tick);
     return { lines, takes };
   },
-  analyse: ({ pcm }) => ({ db: levels(pcm), lufs: loudness(pcm) }),
+  analyse: ({ pcm }) => ({ db: levels(pcm), peaks: peaks(pcm), lufs: loudness(pcm) }),
   repeats: ({ pcm, db, limit }, tick) => findRepeats(pcm, db, { limit, onProgress: tick }),
-  async clean({ pcm, limit }, tick) {
-    const engine = await DeepFilter.create({ attenuationLimit: limit });
+  async clean({ pcm, strength }, tick) {
+    const engine = await DeepFilter.create({ attenuationLimit: CLEANING[strength].engine });
     try {
-      const out = finishVoice(denoise(pcm, engine, tick));
-      return { pcm: out, db: levels(out) };
+      const out = finishVoice(denoise(pcm, engine, CLEANING[strength], tick));
+      return { pcm: out, db: levels(out), peaks: peaks(out) };
     } finally {
       engine.destroy();
     }

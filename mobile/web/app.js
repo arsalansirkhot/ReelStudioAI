@@ -35,19 +35,19 @@ function toast(msg) { $('toast').textContent = msg; $('toast').hidden = false; c
 const HOME = { sub: { x: 0.5, y: 0.91 }, punch: { x: 0.5, y: 0.33 } };         // as in the sample video
 const usualSize = ({ width, height }) => (width > height ? 3.6 : 5.2);
 const defaults = () => ({
-  clean: false, strength: 100, preset: 'Normal', ...D.CUT_PRESETS.Normal, offsetDb: -22,
+  clean: false, strength: 'natural', preset: 'Normal', ...D.CUT_PRESETS.Normal, offsetDb: -22,
   likeness: 0.7, accepted: [], manual: [], zoomMode: 'other', flips: [], zoomStyle: 'slow', amount: 15, focus: 35, size: 1080,
   turn: 0, shape: 'original', fill: true, move: 50, script: { text: '', language: 'kokni', lines: [], takes: [] },
   subs: true, subSize: 0, subCount: 4, subPlain: true, subAt: { ...HOME.sub },
   chosen: [], punchSize: 16, punchAt: { ...HOME.punch }, punchPlaces: {}, punchEach: false,
 });
 let S = defaults(), V = null;                                              // S: choices, V: the loaded video
-let keep = [], plan = [], spans = [], repeats = [], text = null, history = [], markA = null;
+let keep = [], plan = [], spans = [], repeats = [], text = null, history = [], sel = null;
 
 const view = () => turned(V, S.turn);                                      // the video's size as it is shown
 const same = (a, b) => Math.abs(a - b) < 0.3;
 const activeRepeats = () => repeats.filter((r) => S.accepted.some((k) => same(k, r.from)));
-const sound = () => (S.clean ? V.cleaned[S.strength] : { pcm: V.raw, db: V.db });
+const sound = () => (S.clean ? V.cleaned[S.strength] : { pcm: V.raw, db: V.db, peaks: V.peaks });
 
 /** Suggested cuts: lines of the script said more than once, then repeats found by sound that those do not cover. */
 function suggestions() {
@@ -125,6 +125,7 @@ const P = {
     this.pos = Math.min(Math.max(0, pos), D.totalOf(this.parts));
     if (was) this.start(); else this.show(true);
   },
+  src() { return D.outToSrc(this.pos, this.parts); },
   start(until = null) {
     if (!this.parts.length) return toast('Everything is cut. Lower a setting or press Undo.');
     if (this.playing) this.stop();
@@ -138,6 +139,7 @@ const P = {
     this.t0 = this.ctx.currentTime + 0.05 - this.pos;
     this.node.start(this.ctx.currentTime + 0.05, this.pos);
     this.playing = true;
+    if (!this.only && !inView(this.src())) look(this.src() - W.span * 0.05, W.span);
     picture.start(this.parts, this.pos);
     $('play').textContent = 'Pause';
     this.loop();
@@ -152,7 +154,9 @@ const P = {
   },
   loop() {
     const now = this.ctx.currentTime - this.t0 - (this.ctx.outputLatency || 0);
+    const seen = inView(this.src());
     this.pos = Math.max(this.pos, now);
+    if (seen && !this.only && !fingers.size && !inView(this.src())) look(this.src() - W.span * 0.05, W.span);   // the strip follows
     const end = this.until ?? D.totalOf(this.parts);
     if (this.pos >= end) { this.pos = end; this.stop(); this.show(true); return; }
     this.show(false);
@@ -181,28 +185,49 @@ const P = {
 };
 
 // ---------------------------------------------------------------- drawing
-let waveBase = null;
+// The sound strip shows W.span seconds of the original video from W.from on; stretching makes the span shorter.
+const W = { from: 0, span: 1, base: null };
+const minSpan = () => Math.min(1.5, V.duration / 1.01);
+const xOf = (t) => (t - W.from) / W.span, timeAt = (x) => W.from + x * W.span;
+const inView = (t) => t >= W.from && t <= W.from + W.span;
+function look(from, span) {
+  W.span = Math.min(V.duration, Math.max(minSpan(), span));
+  W.from = Math.min(V.duration - W.span, Math.max(0, from));
+  const times = V.duration / W.span;
+  $('stretch').value = 100 * Math.log(times) / Math.log(V.duration / minSpan());
+  $('stretchV').textContent = `${times.toFixed(times > 9.5 ? 0 : 1)}×`;
+  drawWaveBase(); drawWave();
+}
 function drawWaveBase() {
   if (!$('wave').clientWidth) return;                                      // hidden while typing
   const c = $('wave'), k = devicePixelRatio || 1, w = c.width = Math.round(c.clientWidth * k), h = c.height = Math.round(c.clientHeight * k);
-  waveBase = new OffscreenCanvas(w, h);
-  const g = waveBase.getContext('2d'), db = sound()?.db || V.db, x = (t) => t / V.duration * w;
-  const top = Math.max(-60, db.reduce((a, b) => Math.max(a, b), -60));
+  W.base = new OffscreenCanvas(w, h);
+  const g = W.base.getContext('2d'), pk = sound()?.peaks || V.peaks, x = (t) => xOf(t) * w;
+  if (V.top?.of !== pk) V.top = { of: pk, db: 20 * Math.log10(pk.reduce((a, b) => Math.max(a, b), 1e-3)) };
   g.fillStyle = '#2b3c38';
   for (const [a, b] of keep) g.fillRect(x(a), 0, x(b) - x(a), h);
   g.fillStyle = '#ffc247';
   for (const z of plan) for (const [a, b] of keepBetween(z.from, z.to)) g.fillRect(x(a), 0, x(b) - x(a), 4 * k);
   let o = 0;
   for (let px = 0; px < w; px++) {
-    let m = -90;
-    for (let i = Math.floor(px / w * db.length); i <= (px + 1) / w * db.length && i < db.length; i++) m = Math.max(m, db[i]);
-    const t = (px + 0.5) / w * V.duration;
+    let m = 1e-5;
+    const t = timeAt((px + 0.5) / w), end = timeAt((px + 1) / w) * 200;    // 200 peaks a second
+    for (let i = Math.floor(timeAt(px / w) * 200); i <= end && i < pk.length; i++) m = Math.max(m, pk[i]);
     while (o < keep.length && keep[o][1] < t) o++;
     g.fillStyle = o < keep.length && t >= keep[o][0] ? '#6fc7ae' : '#7d4038';
-    const y = Math.max(1, (m - top + 45) / 45 * h * 0.8);
+    const y = Math.max(1, (20 * Math.log10(m) - V.top.db + 45) / 45 * h * 0.8);
     g.fillRect(px, (h - y) / 2 + 2 * k, 1, y);
   }
-  if (markA !== null) { g.fillStyle = '#e8705f'; g.fillRect(x(markA) - k, 0, 3 * k, h); }
+  if (W.span < V.duration * 0.99) {                                        // which piece of the whole video is showing
+    g.fillStyle = '#16211f'; g.fillRect(0, h - 4 * k, w, 4 * k);
+    g.fillStyle = '#a9bcb6'; g.fillRect(W.from / V.duration * w, h - 4 * k, Math.max(8 * k, W.span / V.duration * w), 4 * k);
+  }
+  if (sel) {
+    const [a, b] = sel.map(x);
+    g.fillStyle = 'rgb(232 112 95 / .35)'; g.fillRect(a, 0, b - a, h);
+    g.fillStyle = '#e8705f';
+    for (const e of [a, b]) { g.fillRect(e - k, 0, 2 * k, h); g.beginPath(); g.arc(e, h / 2, 9 * k, 0, 7); g.fill(); }
+  }
 }
 function keepBetween(from, to) {
   const out = []; let o = 0;
@@ -302,10 +327,10 @@ function drawBack() {
   if (!c.hidden && v.readyState >= 2) drawBackdrop(c.getContext('2d'), c.width, c.height, turning((g, ...r) => g.drawImage(v, ...r), S.turn), view());
 }
 function drawWave() {
-  if (!waveBase) return;
+  if (!W.base) return;
   const c = $('wave'), g = c.getContext('2d'), k = devicePixelRatio || 1;
-  g.clearRect(0, 0, c.width, c.height); g.drawImage(waveBase, 0, 0);
-  g.fillStyle = '#eef4f1'; g.fillRect(D.outToSrc(P.pos, P.parts) / V.duration * c.width - k, 0, 2 * k, c.height);
+  g.clearRect(0, 0, c.width, c.height); g.drawImage(W.base, 0, 0);
+  g.fillStyle = '#eef4f1'; g.fillRect(xOf(D.outToSrc(P.pos, P.parts)) * c.width - k, 0, 2 * k, c.height);
 }
 
 function row(text, small, ...buttons) {
@@ -326,6 +351,20 @@ function hear(...t) {                                                      // fr
   P.start();
 }
 
+/** Selecting a part on the sound strip, in the original video's seconds. */
+function startSelection(from, to) {
+  P.stop();
+  sel = [Math.max(0, from), Math.min(V.duration, to)];
+  const long = sel[1] - sel[0], span = Math.min(Math.max(W.span, long * 1.4), Math.max(long * 2.5, 4));   // stretched enough to be exact, with both handles in view
+  look((sel[0] + sel[1] - span) / 2, span);
+  drawSelection(); picture.still(sel[0]);
+  $('selecting').scrollIntoView({ block: 'nearest' });
+}
+function drawSelection() {
+  $('select').hidden = !!sel; $('selecting').hidden = !sel;
+  if (sel) $('selNote').textContent = `${(sel[1] - sel[0]).toFixed(2)} s selected. Drag the two red handles on the sound strip to set where the part starts and ends.`;
+}
+
 function draw() {
   const total = D.totalOf(keep);
   $('length').textContent = `${clockText(V.duration)} now ${clockText(total)}`;
@@ -342,17 +381,17 @@ function draw() {
   choose('sens', S.likeness);
   const n = repeats.length;
   $('repeatNote').textContent = V.repeatsBusy ? 'Looking for repeats…' : n
-    ? `${n} likely ${n === 1 ? 'repeat' : 'repeats'} found. Press Hear to play both takes. Cut removes the earlier one and keeps the last.`
+    ? `${n} likely ${n === 1 ? 'repeat' : 'repeats'} found. Press Hear to play both takes. Cut removes the earlier one and keeps the last. Adjust lets you move where the cut starts and ends.`
     : 'No repeats found. Try Find more, or cut a part yourself below.';
   $('cutAll').hidden = n < 2 || activeRepeats().length === n;
   $('repeatList').replaceChildren(...repeats.map((r) => {
     const on = S.accepted.some((k) => same(k, r.from));
     return row(r.text || `${clockText(r.from)} to ${clockText(r.to)}`, `${r.text ? `At ${clockText(r.from)}, ` : ''}${(r.to - r.from).toFixed(1)} s, ${on ? 'cut' : 'not cut'}`,
       ['Hear', '', () => hear(r.from, r.to, r.nextFrom, r.nextTo)],
+      ['Adjust', '', () => startSelection(r.from, r.to)],
       [on ? 'Restore' : 'Cut', on ? '' : 'off', () => change((s) => { s.accepted = on ? s.accepted.filter((k) => !same(k, r.from)) : [...s.accepted, r.from]; })]);
   }));
-  $('markA').textContent = markA === null ? 'Start here' : `Start ${clockText(markA)}`;
-  $('markB').disabled = markA === null;
+  drawSelection();
   $('manualList').replaceChildren(...S.manual.map((m, i) => row(`${clockText(m[0])} to ${clockText(m[1])}`, 'cut by you',
     ['Restore', '', () => change((s) => { s.manual.splice(i, 1); })])));
 
@@ -441,15 +480,15 @@ async function load(file) {
     busy('Reading the sound…');
     const raw = await readAudio(src, tick);
     busy('Finding pauses…');
-    const { db, lufs } = await run('analyse', { pcm: raw });
+    const { db, peaks, lufs } = await run('analyse', { pcm: raw });
     let peak = 0;
     for (const v of raw) if (Math.abs(v) > peak) peak = Math.abs(v);
     if (peak < 0.001) throw new Error('The sound in this video is silent, so there are no pauses to find.');
     if (V) { URL.revokeObjectURL(V.url); V.input.dispose(); }
-    V = { ...src, file, raw, db, lufs, peak, cleaned: {}, repeats: [], url: URL.createObjectURL(file) };
-    S = defaults(); history = [];
+    V = { ...src, file, raw, db, peaks, lufs, peak, cleaned: {}, repeats: [], url: URL.createObjectURL(file) };
+    S = defaults(); history = []; W.span = V.duration; W.from = 0;
     S.subSize = usualSize(V);                               // the sample's size; tall videos need larger letters
-    await Promise.all(FONTS.map((f) => document.fonts.load(f, 'Aaअ'))); markA = null; keep = []; P.pos = 0; P.original = false;
+    await Promise.all(FONTS.map((f) => document.fonts.load(f, 'Aaअ'))); sel = null; keep = []; P.pos = 0; P.original = false;
     $('start').hidden = true; $('editor').hidden = false; $('done').hidden = true;
     picture.open(V.url);
     openTab('noise');
@@ -479,7 +518,7 @@ async function ensureClean(strength) {
   if (V.cleaned[strength]) return true;
   P.stop(); phone?.awake(true);
   busy('Cleaning the sound on your phone…');
-  try { V.cleaned = { [strength]: await run('clean', { pcm: V.raw, limit: strength }, tick) }; return true; }
+  try { V.cleaned = { [strength]: await run('clean', { pcm: V.raw, strength }, tick) }; return true; }
   catch (e) { console.error(e); toast(`The sound could not be cleaned: ${e.message}`); return false; }
   finally { busy(); phone?.awake(false); }
 }
@@ -537,6 +576,7 @@ async function save() {
 
 // ---------------------------------------------------------------- controls
 function openTab(name) {
+  if (sel && name !== 'repeats') $('selCancel').click();
   for (const s of document.querySelectorAll('#panels > section')) s.hidden = s.dataset.tab !== name;
   for (const b of $('tabs').children) b.setAttribute('aria-current', String(b.dataset.tab === name));
   $('panels').scrollTop = 0;
@@ -564,7 +604,7 @@ $('cleanOn').onchange = async (e) => {
   if (on && !(await ensureClean(S.strength))) { e.target.checked = false; return; }
   P.original = false; change((s) => { s.clean = on; });
 };
-onChoice('strength', async (v) => { if (S.clean && !(await ensureClean(Number(v)))) return; change((s) => { s.strength = Number(v); }); });
+onChoice('strength', async (v) => { if (S.clean && !(await ensureClean(v))) return; change((s) => { s.strength = v; }); });
 $('compare').onclick = () => { P.original = !P.original; P.load(P.pos); if (!P.playing) P.start(); draw(); };
 onChoice('preset', (v) => change((s) => { s.preset = v; Object.assign(s, D.CUT_PRESETS[v]); }));
 onSlide('minSilence', (s, v) => { s.minSilence = v; s.preset = 'Custom'; });
@@ -572,11 +612,26 @@ onSlide('pad', (s, v) => { s.pad = v; s.preset = 'Custom'; });
 onSlide('offset', (s, v) => { s.offsetDb = v; });
 onChoice('sens', (v) => { change((s) => { s.likeness = Number(v); }); lookForRepeats(); });
 $('cutAll').onclick = () => change((s) => { s.accepted = repeats.map((r) => r.from); });
-$('markA').onclick = () => { markA = D.outToSrc(P.pos, keep); draw(); };
-$('markB').onclick = () => {
-  const b = D.outToSrc(P.pos, keep), r = [Math.min(markA, b), Math.max(markA, b)];
-  if (r[1] - r[0] < 0.1) return toast('Move to the end of the part first, then press End here.');
-  markA = null; P.stop(); change((s) => { s.manual.push(r); });
+$('stretch').oninput = () => {
+  const span = V.duration * (minSpan() / V.duration) ** ($('stretch').value / 100);
+  look((sel ? (sel[0] + sel[1]) / 2 : D.outToSrc(P.pos, P.parts)) - span / 2, span);
+};
+$('select').onclick = () => {
+  const at = Math.min(D.outToSrc(P.pos, P.parts), V.duration - 0.5);
+  startSelection(at, at + 2);
+};
+$('selHear').onclick = () => hear(...sel);
+$('selWithout').onclick = () => hear(sel[0] - 1.5, sel[0], sel[1], sel[1] + 1.5);
+$('selCancel').onclick = () => { P.stop(); sel = null; draw(); drawWaveBase(); drawWave(); };
+$('selCut').onclick = () => {
+  const [a, b] = sel;
+  P.stop(); sel = null;
+  change((s) => {
+    // This cut takes the place of a suggested one that it touches.
+    s.accepted = s.accepted.filter((k) => !repeats.some((q) => same(q.from, k) && q.to > a && q.from < b));
+    s.manual.push([a, b]);
+  });
+  P.seek(D.srcToOut(a, keep));
 };
 onChoice('zoomMode', (v) => change((s) => { s.zoomMode = v; s.flips = []; }));
 onChoice('zoomStyle', (v) => change((s) => { s.zoomStyle = v; }));
@@ -618,9 +673,47 @@ $('textFile').onchange = async () => {
 $('scriptMatch').onclick = matchScript;
 $('export').onclick = save;
 $('share').onclick = () => phone?.share();
-const scrub = (e) => { const r = $('wave').getBoundingClientRect(); P.seek(D.srcToOut(Math.min(0.999, Math.max(0, (e.clientX - r.left) / r.width)) * V.duration, keep)); };
-$('wave').onpointerdown = (e) => { $('wave').setPointerCapture(e.pointerId); scrub(e); };
-$('wave').onpointermove = (e) => { if (e.buttons) scrub(e); };
+// Sound strip: tap to go there, two fingers to stretch it, one finger to slide it when stretched, red handles for a selection.
+const fingers = new Map();
+let grip = null;
+const spot = (e) => { const r = $('wave').getBoundingClientRect(); return { x: (e.clientX - r.left) / r.width, px: r.width }; };
+const goTo = (x) => P.seek(D.srcToOut(Math.min(V.duration - 0.001, Math.max(0, timeAt(x))), keep));
+$('wave').onpointerdown = (e) => {
+  $('wave').setPointerCapture(e.pointerId);
+  const { x, px } = spot(e);
+  fingers.set(e.pointerId, x);
+  if (fingers.size > 1) {
+    const [a, b] = fingers.values();
+    grip = { kind: 'stretch', t: timeAt((a + b) / 2), apart: Math.max(0.05, Math.abs(a - b)), span: W.span };
+    return;
+  }
+  const far = sel ? sel.map((t) => Math.abs(xOf(t) - x) * px) : [Infinity], i = far[1] < far[0] || (far[1] === far[0] && x > xOf(sel?.[1])) ? 1 : 0;
+  if (far[i] < 26) { P.stop(); grip = { kind: 'handle', i, off: sel[i] - timeAt(x) }; }
+  else if (W.span < V.duration * 0.99) grip = { kind: 'slide', x, from: W.from, moved: false };
+  else { grip = { kind: 'scrub' }; goTo(x); }
+};
+$('wave').onpointermove = (e) => {
+  if (!grip || !fingers.has(e.pointerId)) return;
+  const { x, px } = spot(e);
+  fingers.set(e.pointerId, x);
+  if (grip.kind === 'stretch') {
+    const [a, b] = fingers.values(), span = Math.min(V.duration, Math.max(minSpan(), grip.span * grip.apart / Math.max(0.05, Math.abs(a - b))));
+    look(grip.t - (a + b) / 2 * span, span);
+  } else if (grip.kind === 'handle') {
+    const t = Math.min(V.duration, Math.max(0, timeAt(x) + grip.off));
+    sel[grip.i] = grip.i ? Math.max(t, sel[0] + 0.05) : Math.min(t, sel[1] - 0.05);
+    drawWaveBase(); drawWave(); drawSelection();
+    picture.still(sel[grip.i]);                                            // the picture at the edge being moved
+  } else if (grip.kind === 'slide') {
+    if (Math.abs(x - grip.x) * px > 8) grip.moved = true;
+    if (grip.moved) look(grip.from - (x - grip.x) * W.span, W.span);
+  } else goTo(x);
+};
+$('wave').onpointerup = $('wave').onpointercancel = (e) => {
+  if (!fingers.delete(e.pointerId)) return;
+  if (grip?.kind === 'slide' && !grip.moved && e.type === 'pointerup') goTo(spot(e).x);
+  grip = null;                                                             // after stretching, the finger that stays does nothing
+};
 new ResizeObserver(() => { if (V) { layoutFrame(); drawWaveBase(); drawWave(); } }).observe($('stage'));
 window.onHide = () => { if (P.playing) { P.stop(); P.show(true); } };       // also called by Android when the app is left
 document.addEventListener('visibilitychange', () => { if (document.hidden) window.onHide(); });
@@ -629,6 +722,7 @@ window.onBack = () => {
   if (document.body.classList.contains('typing')) { $('scriptText').blur(); return true; }
   if (!$('busy').hidden) { if (!$('busyCancel').hidden) $('busyCancel').click(); return true; }
   if (P.playing) { P.stop(); return true; }
+  if (sel) { $('selCancel').click(); return true; }
   return false;
 };
 if (!window.VideoEncoder || !window.AudioDecoder || !HTMLScriptElement.supports?.('importmap')) {

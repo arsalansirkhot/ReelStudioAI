@@ -150,18 +150,20 @@ export function zoomAt(plan, t, style) {
 }
 
 // ---------------------------------------------------------------- repeats
+const tables = {};
 function fft(re, im) {
   const n = re.length;
+  const [cos, sin] = tables[n] ??= [Math.cos, Math.sin].map((f) => Float64Array.from({ length: n / 2 }, (_, i) => f(-2 * Math.PI * i / n)));
   for (let i = 1, j = 0; i < n; i++) {
     let bit = n >> 1;
     for (; j & bit; bit >>= 1) j ^= bit;
     j ^= bit;
-    if (i < j) { [re[i], re[j]] = [re[j], re[i]]; [im[i], im[j]] = [im[j], im[i]]; }
+    if (i < j) { let v = re[i]; re[i] = re[j]; re[j] = v; v = im[i]; im[i] = im[j]; im[j] = v; }
   }
   for (let len = 2; len <= n; len <<= 1) {
-    const ang = -2 * Math.PI / len, half = len >> 1;
+    const half = len >> 1, step = n / len;
     for (let k = 0; k < half; k++) {
-      const wr = Math.cos(ang * k), wi = Math.sin(ang * k);
+      const wr = cos[k * step], wi = sin[k * step];
       for (let i = k; i < n; i += len) {
         const j = i + half, xr = re[j] * wr - im[j] * wi, xi = re[j] * wi + im[j] * wr;
         re[j] = re[i] - xr; im[j] = im[i] - xi; re[i] += xr; im[i] += xi;
@@ -317,20 +319,15 @@ export function loudness(pcm) {
   return lufs(mean(blocks.filter((p) => lufs(p) > gate)));
 }
 
-/** Gentle 2:1 compressor, soft expander for the pauses, then -14 LUFS with a -2 dB limiter, as on the desktop. */
+/** Gentle 2:1 compressor, then -14 LUFS with a -2 dB limiter, as on the desktop. */
 export function finishVoice(x, target = -14) {
   const co = (ms) => Math.exp(-1 / (RATE * ms / 1000));
-  const ca = co(15), cr = co(150), ga = co(10), gr = co(250);
-  let env = 0, gate = 1, level = 0;
-  const lv = co(20);
+  const ca = co(15), cr = co(150);
+  let env = 0;
   for (let i = 0; i < x.length; i++) {
     const v = Math.abs(x[i]);
     env = v > env ? ca * env + (1 - ca) * v : cr * env + (1 - cr) * v;
-    level = lv * level + (1 - lv) * v;
-    const comp = env > 0.125 ? Math.sqrt(0.125 / env) : 1;
-    const want = level < 0.003 ? Math.max(0.25, level / 0.003) : 1;
-    gate = want > gate ? ga * gate + (1 - ga) * want : gr * gate + (1 - gr) * want;
-    x[i] *= comp * gate;
+    if (env > 0.125) x[i] *= Math.sqrt(0.125 / env);
   }
   const l = loudness(x), gain = Number.isFinite(l) ? 10 ** (clamp(target - l, -40, 40) / 20) : 1;
   const look = Math.round(RATE * 0.002), rel = co(50), lim = 0.79;
@@ -347,16 +344,95 @@ export function finishVoice(x, target = -14) {
 }
 
 /** DeepFilterNet3 over the whole recording, the same noise cleaner as the desktop app. */
-export function denoise(pcm, engine, onProgress) {
-  const x = highpass(highpass(Float32Array.from(pcm), 65), 65), N = engine.frameLength;
-  const delay = 3 * N;                                                     // the engine answers three frames late
+function engineOutput(x, engine, onProgress) {
+  const N = engine.frameLength, delay = 3 * N;                             // the engine answers three frames late
   const out = new Float32Array(x.length), buf = new Float32Array(N);
   for (let i = 0, f = 0; i < x.length + delay; i += N, f++) {
     buf.fill(0);
     if (i < x.length) buf.set(x.subarray(i, i + N));
     const y = engine.process(buf), p = i - delay;
     if (p >= 0) out.set(y.subarray(0, Math.max(0, Math.min(N, out.length - p))), Math.min(p, out.length));
-    if (onProgress && f % 50 === 0) onProgress(i / x.length);
+    if (onProgress && f % 50 === 0) onProgress(i / x.length * 0.85);
   }
+  return out;
+}
+
+/**
+ * engine: the most the noise engine may remove (dB).
+ * voiceFloor and pauseFloor: the most any pitch is turned down while someone talks, and in pauses (dB).
+ * fall: how fast a pitch may be turned down (dB per ms). spread: how many neighbouring pitches move together.
+ */
+export const CLEANING = {
+  natural: { engine: 15, voiceFloor: -18, pauseFloor: -40, fall: 0.05, spread: 5 },
+  strong: { engine: 100, voiceFloor: -30, pauseFloor: -55, fall: 0.1, spread: 3 },
+};
+
+/**
+ * Noise cleaning that keeps the real voice. The engine's own output switches single pitches on and off from moment
+ * to moment, which is heard as trembling. So its output is only used to see how much of each pitch is noise, and
+ * the original recording is turned down by that amount, evenly over time and over neighbouring pitches.
+ */
+export function denoise(pcm, engine, { voiceFloor, pauseFloor, fall, spread }, onProgress) {
+  const x = highpass(highpass(Float32Array.from(pcm), 65), 65), y = engineOutput(x, engine, onProgress);
+  const N = 1024, H = 256, K = N / 2 + 1, n = x.length, F = Math.ceil(n / H) + 4, out = new Float32Array(n);
+  const win = Float64Array.from({ length: N }, (_, i) => Math.sin(Math.PI * (i + 0.5) / N));
+  // Talking or not, held from 100 ms before to 160 ms after, with soft edges.
+  const level = new Float64Array(F);
+  let top = 1e-9;
+  for (let f = 0; f < F; f++) {
+    let s = 0;
+    for (let i = Math.max(0, f * H - N / 2), e = Math.min(n, f * H + N / 2); i < e; i++) s += y[i] * y[i];
+    level[f] = Math.sqrt(s / N); top = Math.max(top, level[f]);
+  }
+  const talk = new Float64Array(F);
+  for (let f = 0; f < F; f++) if (level[f] > top * 0.012) talk.fill(1, Math.max(0, f - 18), Math.min(F, f + 31));
+  for (let f = 1, p = talk[0]; f < F; f++) { p += (talk[f] - p) * 0.12; talk[f] = p; }
+
+  const re = new Float64Array(N), im = new Float64Array(N), Xr = new Float64Array(K), Xi = new Float64Array(K);
+  const px = new Float64Array(K + 1), py = new Float64Array(K + 1), gain = new Float64Array(K).fill(pauseFloor);
+  for (let f = 0; f < F; f++) {
+    const a = f * H - N / 2, floor = pauseFloor + (voiceFloor - pauseFloor) * talk[f];
+    for (let i = 0; i < N; i++) { re[i] = (x[a + i] || 0) * win[i]; im[i] = (y[a + i] || 0) * win[i]; }
+    fft(re, im);                                                           // both sounds in one transform
+    for (let k = 0; k < K; k++) {                                          // px, py: running sums of each one's power
+      const j = (N - k) % N, yr = (im[k] + im[j]) / 2, yi = (re[j] - re[k]) / 2;
+      Xr[k] = (re[k] + re[j]) / 2; Xi[k] = (im[k] - im[j]) / 2;
+      px[k + 1] = px[k] + Xr[k] * Xr[k] + Xi[k] * Xi[k]; py[k + 1] = py[k] + yr * yr + yi * yi;
+    }
+    re.fill(0); im.fill(0);
+    for (let k = 0; k < K; k++) {
+      const w = spread + (k >> 6), lo = Math.max(0, k - w), hi = Math.min(K, k + w + 1);
+      const want = 10 * Math.log10((py[hi] - py[lo] + 1e-14) / (px[hi] - px[lo] + 1e-12));
+      gain[k] = Math.max(Math.min(0, Math.max(floor, want)), gain[k] - fall * H / 48);
+      const g = 10 ** (gain[k] / 20) / N;
+      re[k] = g * Xr[k]; im[k] = -g * Xi[k];
+      if (k && k < N / 2) { re[N - k] = re[k]; im[N - k] = -im[k]; }
+    }
+    fft(re, im);
+    for (let i = Math.max(0, -a), e = Math.min(N, n - a); i < e; i++) out[a + i] += re[i] * win[i] / 2;
+    if (onProgress && f % 200 === 0) onProgress(0.85 + 0.15 * f / F);
+  }
+  return out;
+}
+
+/**
+ * One voice track from a phone's two microphones. Adding them makes the voice hollow when the sound reaches one a
+ * moment later, so then only the one with the clearer voice is used. Two unrelated tracks are still added.
+ */
+export function toMono(left, right) {
+  let ab = 0, aa = 1e-12, bb = 1e-12;
+  for (let i = 0; i < left.length; i += 3) { ab += left[i] * right[i]; aa += left[i] ** 2; bb += right[i] ** 2; }
+  const alike = ab / Math.sqrt(aa * bb);
+  if (alike > 0.35 && alike < 0.95) {
+    const clear = (c) => { const l = Float32Array.from(levels(c)).sort(); return l[Math.floor(l.length * 0.95)] - l[Math.floor(l.length * 0.1)]; };
+    return clear(left) >= clear(right) ? left : right;
+  }
+  return left.map((v, i) => (v + right[i]) / 2);
+}
+
+/** Loudest point of every 5 ms, for drawing the sound strip up close. */
+export function peaks(pcm) {
+  const step = RATE / 200, out = new Float32Array(Math.ceil(pcm.length / step));
+  for (let i = 0; i < pcm.length; i++) { const v = Math.abs(pcm[i]), k = Math.floor(i / step); if (v > out[k]) out[k] = v; }
   return out;
 }

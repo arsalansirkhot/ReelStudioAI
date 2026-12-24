@@ -30,9 +30,9 @@
     <section data-tab="noise">
       <label class="switch"><span>Clean background noise</span><input type="checkbox" id="cleanOn"></label>
       <div class="choices" id="strength" role="radiogroup" aria-label="Strength">
-        <button data-v="100">Full</button><button data-v="24">Natural</button>
+        <button data-v="natural">Natural voice</button><button data-v="strong">Strongest</button>
       </div>
-      <p class="note">Full removes the most. Natural keeps a little room sound. Both even out the volume.</p>
+      <p class="note">Natural voice sounds best for talking and leaves a little soft background. Strongest removes more noise but can change the voice. Both even out the volume.</p>
       <button id="compare" class="wide" disabled>Listen to the original sound</button>
     </section>
     <section data-tab="shape" hidden>
@@ -74,8 +74,14 @@
       <ul id="repeatList"></ul>
       <button id="cutAll" class="wide" hidden>Cut all of these</button>
       <h2>Cut a part yourself</h2>
-      <p class="note">Play to where the part starts and press Start here. Go to where it ends and press End here.</p>
-      <div class="pair"><button id="markA">Start here</button><button id="markB" disabled>End here</button></div>
+      <label class="slide"><span>Stretch the sound strip <b id="stretchV"></b></span><input type="range" id="stretch" min="0" max="100" step="1"></label>
+      <p class="note">You can also stretch it with two fingers. Slide it with one finger to look around.</p>
+      <button id="select" class="wide">Select a part</button>
+      <div id="selecting" hidden>
+        <p class="note" id="selNote"></p>
+        <div class="pair"><button id="selHear">Hear it</button><button id="selWithout">Hear without it</button></div>
+        <div class="pair"><button id="selCancel">Cancel</button><button id="selCut" class="go">Cut it</button></div>
+      </div>
       <ul id="manualList"></ul>
     </section>
     <section data-tab="zoom" hidden>

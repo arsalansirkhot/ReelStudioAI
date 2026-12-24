@@ -43,3 +43,20 @@ console.log('ok');
   assert.deepEqual(p.map((q) => q.at.x), [0.5, 0.2]);
 }
 console.log('text ok');
+{
+  const a = Float32Array.from({ length: 2 * R }, () => Math.random() - 0.5), late = new Float32Array(a.length);
+  const soft = a.map((v, i) => 0.6 * v + 0.4 * (a[i - 1] || 0));
+  late.set(soft.subarray(0, -20), 20);
+  const part = a.map((v, i) => 0.7 * v + 0.3 * (a[i - 9] || 0));
+  assert.ok([a, part].includes(D.toMono(a, part)));                        // alike but not the same: one microphone
+  near(D.toMono(a, a)[100], a[100], 1e-6); near(D.toMono(a, new Float32Array(a.length))[100], a[100] / 2, 1e-6);
+  assert.equal(D.peaks(a).length, 400);
+  // With an engine that changes nothing, cleaning must give the recording back.
+  let q = [new Float32Array(480), new Float32Array(480), new Float32Array(480)];
+  const same = { frameLength: 480, process: (f) => { q.push(Float32Array.from(f)); return q.shift(); } };
+  const x = tone(2, 0.2, 440), y = D.denoise(x, same, D.CLEANING.natural), ref = D.highpass(D.highpass(Float32Array.from(x), 65), 65);
+  let worst = 0;
+  for (let i = R / 2; i < R * 1.5; i++) worst = Math.max(worst, Math.abs(y[i] - ref[i]));
+  assert.ok(worst < 1e-3, `cleaning changed the sound by ${worst}`);
+}
+console.log('cleaning ok');
