@@ -1,0 +1,22 @@
+// node mobile/tests/dsp.test.mjs
+import assert from 'node:assert/strict';
+import * as D from '../web/dsp.js';
+const R = D.RATE, near = (a, b, e = 0.05) => assert.ok(Math.abs(a - b) <= e, `${a} vs ${b}`);
+const tone = (sec, amp, f = 300) => Float32Array.from({ length: sec * R }, (_, i) => amp * Math.sin(2 * Math.PI * f * i / R));
+const cat = (...p) => { const o = new Float32Array(p.reduce((s, x) => s + x.length, 0)); let k = 0; for (const x of p) { o.set(x, k); k += x.length; } return o; };
+
+const x = cat(tone(1, 0.3), tone(1, 0.0005), tone(2, 0.3), tone(0.2, 0.0005), tone(1, 0.3));
+const keep = D.computeKeep(D.levels(x), 5.2, D.CUT_PRESETS.Tight);
+assert.equal(keep.length, 2); near(keep[0][1], 1.08); near(keep[1][0], 1.92); near(keep[1][1], 5.2);
+const s = D.snapKeep(keep, 30, 5.2);
+for (const [a, b] of s) { near(a * 30, Math.round(a * 30), 1e-6); near(b * 30, Math.round(b * 30), 1e-6); }
+assert.equal(D.cutAudio(x, s).length, Math.round(D.totalOf(s) * R));
+near(D.srcToOut(D.outToSrc(2.5, s), s), 2.5, 1e-9); near(D.srcToOut(1.5, s), s[0][1], 1e-9);
+assert.deepEqual(D.subtract([[0, 10]], [[2, 3], [9, 12]]), [[0, 2], [3, 9]]);
+assert.equal(D.sentenceSpans([[0, 3], [3.3, 5], [7, 10]]).length, 2);
+assert.equal(D.sentenceSpans([[0, 6], [6.3, 12], [12.5, 18]]).length, 3);
+const plan = [{ from: 1, to: 3, amount: 0.2 }];
+assert.equal(D.zoomAt(plan, 0.5, 0.4), 1); near(D.zoomAt(plan, 2, 0.4), 1.2, 1e-9); near(D.zoomAt(plan, 1, 0.4), 1, 1e-9); near(D.zoomAt(plan, 1, 0), 1.2, 1e-9);
+near(D.loudness(tone(5, 0.1, 997)), -20, 0.2);           // BS.1770: a stereo 997 Hz sine at -20 dBFS peak reads -20 LUFS
+near(D.loudness(D.finishVoice(tone(5, 0.02))), -14, 0.5);
+console.log('ok');

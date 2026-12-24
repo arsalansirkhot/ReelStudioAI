@@ -1,0 +1,89 @@
+// Reads the original file straight from the phone and writes the edited MP4. Nothing is uploaded.
+import * as MB from './vendor/mediabunny.min.mjs';
+import { RATE, cutAudio, zoomAt } from './dsp.js';
+
+export async function openVideo(file) {
+  const input = new MB.Input({ source: new MB.BlobSource(file), formats: MB.ALL_FORMATS });
+  const video = await input.getPrimaryVideoTrack(), audio = await input.getPrimaryAudioTrack();
+  if (!video) throw new Error('This file has no picture. Choose a video.');
+  if (!audio) throw new Error('This video has no sound, so there is nothing to find pauses in.');
+  if (!(await video.canDecode())) throw new Error(`This phone cannot read this video format (${await video.getCodec()}).`);
+  if (!(await audio.canDecode())) throw new Error(`This phone cannot read this sound format (${await audio.getCodec()}).`);
+  const stats = await video.computePacketStats(200);
+  // Phones record at an uneven rate; the edit uses the nearest normal rate.
+  const fps = [24, 25, 30, 50, 60].reduce((a, b) => (Math.abs(b - stats.averagePacketRate) < Math.abs(a - stats.averagePacketRate) ? b : a));
+  return { input, video, audio, fps, duration: await video.computeDuration(), width: await video.getDisplayWidth(), height: await video.getDisplayHeight() };
+}
+
+/** Whole soundtrack as 48 kHz mono, placed by its timestamps so it stays lined up with the picture. */
+export async function readAudio(src, onProgress) {
+  const rate = await src.audio.getSampleRate(), pcm = new Float32Array(Math.ceil(src.duration * rate) + 1);
+  for await (const { buffer, timestamp } of new MB.AudioBufferSink(src.audio).buffers()) {
+    const at = Math.round(timestamp * rate), n = buffer.numberOfChannels;
+    for (let c = 0; c < n; c++) {
+      const ch = buffer.getChannelData(c);
+      for (let i = Math.max(0, -at); i < ch.length && at + i < pcm.length; i++) pcm[at + i] += ch[i] / n;
+    }
+    onProgress(timestamp / src.duration);
+  }
+  if (rate === RATE) return pcm;
+  const ctx = new OfflineAudioContext(1, Math.ceil(src.duration * RATE), RATE), node = ctx.createBufferSource();
+  const buf = ctx.createBuffer(1, pcm.length, rate);
+  buf.copyToChannel(pcm, 0);
+  node.buffer = buf; node.connect(ctx.destination); node.start();
+  return (await ctx.startRendering()).getChannelData(0);
+}
+
+export function outputSize(src, short) {
+  const k = short ? Math.min(1, short / Math.min(src.width, src.height)) : 1, even = (v) => Math.round(v * k / 2) * 2;
+  return [even(src.width), even(src.height)];
+}
+
+export async function exportVideo({ src, pcm, keep, plan, ease, focusY, short, target, signal, onProgress }) {
+  const { fps } = src, [w, h] = outputSize(src, short);
+  const bitrate = Math.round(Math.min(50e6, Math.max(3e6, w * h * fps * 0.19)));
+  if (!(await MB.canEncodeVideo('avc', { width: w, height: h, bitrate }))) throw new Error('This phone cannot save at this size. Choose 720p.');
+  if (!(await MB.canEncodeAudio('aac', { numberOfChannels: 2, sampleRate: RATE, bitrate: 192000 }))) {
+    (await import('./vendor/mediabunny-aac-encoder.min.mjs')).registerAacEncoder();
+  }
+  const canvas = new OffscreenCanvas(w, h), ctx = canvas.getContext('2d', { alpha: false });
+  ctx.imageSmoothingQuality = 'high';
+  const output = new MB.Output({ format: new MB.Mp4OutputFormat({ fastStart: false }), target });
+  const pic = new MB.CanvasSource(canvas, { codec: 'avc', bitrate, keyFrameInterval: 1 });
+  const snd = new MB.AudioBufferSource({ codec: 'aac', bitrate: 192000 });
+  output.addVideoTrack(pic, { frameRate: fps });
+  output.addAudioTrack(snd);
+  await output.start();
+
+  const sound = cutAudio(pcm, keep), times = [];
+  for (const [a, b] of keep) for (let i = Math.round(a * fps); i < Math.round(b * fps); i++) times.push((i + 0.5) / fps);
+  const addSound = async (i) => {                                          // one second at a time, next to its picture
+    const part = sound.subarray(i * RATE, (i + 1) * RATE);
+    if (!part.length) return;
+    const buf = new AudioBuffer({ length: part.length, numberOfChannels: 2, sampleRate: RATE });
+    buf.copyToChannel(part, 0); buf.copyToChannel(part, 1);
+    await snd.add(buf);
+  };
+  let n = 0, second = 0;
+  try {
+    for await (const frame of new MB.VideoSampleSink(src.video).samplesAtTimestamps(times)) {
+      if (signal.aborted) { frame?.close(); throw new DOMException('Cancelled', 'AbortError'); }
+      const t = n / fps;
+      if (t >= second) await addSound(second++);
+      if (frame) {
+        const z = zoomAt(plan, t, ease), zw = w * z, zh = h * z;
+        frame.draw(ctx, (w - zw) * 0.5, (h - zh) * focusY, zw, zh);
+        frame.close();
+      }
+      await pic.add(t, 1 / fps);
+      if (++n % 5 === 0) onProgress(n / times.length);
+    }
+    while (second * RATE < sound.length) await addSound(second++);
+    await output.finalize();
+  } catch (e) {
+    await output.cancel().catch(() => {});
+    throw e;
+  }
+  return { width: w, height: h };
+}
+export const { BufferTarget, StreamTarget } = MB;

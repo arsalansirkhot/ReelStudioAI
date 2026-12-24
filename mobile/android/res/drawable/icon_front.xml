@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A sound wave with one part cut out -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#6fc7ae" android:pathData="M27,46h6v16h-6z M37,36h6v36h-6z M65,32h6v44h-6z M75,44h6v20h-6z" />
+    <path android:fillColor="#ffc247" android:pathData="M52,28h4v10h-4z M52,43h4v10h-4z M52,58h4v10h-4z M52,73h4v7h-4z" />
+</vector>

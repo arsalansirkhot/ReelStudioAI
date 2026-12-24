@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#16211f">
+<title>MobileReelStudio</title>
+<link rel="stylesheet" href="style.css">
+<script type="importmap">{"imports": {"mediabunny": "./vendor/mediabunny.min.mjs"}}</script>
+</head>
+<body>
+<section id="start">
+  <h1>MobileReelStudio</h1>
+  <p>Clean the sound, cut pauses and repeats, and zoom on sentences. Your video stays on this phone.</p>
+  <button class="main" id="pick">Choose a video</button>
+  <p id="startMsg" role="status"></p>
+</section>
+
+<main id="editor" hidden>
+  <header>
+    <button id="close" class="quiet">New video</button>
+    <span id="length"></span>
+    <button id="undo" class="quiet" disabled>Undo</button>
+  </header>
+  <div id="stage"><div id="frame"><video id="video" playsinline muted></video></div><button id="play" aria-label="Play">Play</button></div>
+  <canvas id="wave" aria-label="Sound of the whole video. Tap to move."></canvas>
+  <div id="clock"><span id="now">0:00.0</span><span id="hint">Tap the sound strip to move</span></div>
+
+  <div id="panels">
+    <section data-tab="noise">
+      <label class="switch"><span>Clean background noise</span><input type="checkbox" id="cleanOn"></label>
+      <div class="choices" id="strength" role="radiogroup" aria-label="Strength">
+        <button data-v="100">Full</button><button data-v="24">Natural</button>
+      </div>
+      <p class="note">Full removes the most. Natural keeps a little room sound. Both even out the volume.</p>
+      <button id="compare" class="wide" disabled>Listen to the original sound</button>
+    </section>
+    <section data-tab="pauses" hidden>
+      <div class="choices" id="preset" role="radiogroup" aria-label="Pause removal">
+        <button data-v="Off">Off</button><button data-v="Gentle">Gentle</button><button data-v="Normal">Normal</button><button data-v="Tight">Tight</button><button data-v="Aggressive">Fastest</button>
+      </div>
+      <label class="slide"><span>Shortest pause to cut <b id="minSilenceV"></b></span><input type="range" id="minSilence" min="0.15" max="1.2" step="0.05"></label>
+      <label class="slide"><span>Space left around speech <b id="padV"></b></span><input type="range" id="pad" min="0.02" max="0.3" step="0.01"></label>
+      <label class="slide"><span>Quiet speech <b id="offsetV"></b></span><input type="range" id="offset" min="-34" max="-14" step="1"></label>
+      <p class="note" id="pauseNote"></p>
+    </section>
+    <section data-tab="repeats" hidden>
+      <div class="choices" id="sens" role="radiogroup" aria-label="How many repeats to look for">
+        <button data-v="0.6">Only sure</button><button data-v="0.7">Normal</button><button data-v="0.78">Find more</button>
+      </div>
+      <p class="note" id="repeatNote" role="status"></p>
+      <ul id="repeatList"></ul>
+      <button id="cutAll" class="wide" hidden>Cut all of these</button>
+      <h2>Cut a part yourself</h2>
+      <p class="note">Play to where the part starts and press Start here. Go to where it ends and press End here.</p>
+      <div class="pair"><button id="markA">Start here</button><button id="markB" disabled>End here</button></div>
+      <ul id="manualList"></ul>
+    </section>
+    <section data-tab="zoom" hidden>
+      <div class="choices" id="zoomMode" role="radiogroup" aria-label="Which sentences zoom">
+        <button data-v="none">None</button><button data-v="other">Every other</button><button data-v="all">Every one</button>
+      </div>
+      <div class="choices" id="zoomStyle" role="radiogroup" aria-label="Zoom style">
+        <button data-v="0.4">Smooth</button><button data-v="0">Instant</button>
+      </div>
+      <label class="slide"><span>Zoom amount <b id="amountV"></b></span><input type="range" id="amount" min="5" max="50" step="1"></label>
+      <label class="slide"><span>Zoom towards <b id="focusV"></b></span><input type="range" id="focus" min="0" max="100" step="5"></label>
+      <h2>Sentences</h2>
+      <ul id="sentenceList"></ul>
+    </section>
+    <section data-tab="export" hidden>
+      <div class="choices" id="size" role="radiogroup" aria-label="Video size">
+        <button data-v="1080">1080p</button><button data-v="720">720p</button><button data-v="0">Original</button>
+      </div>
+      <p class="note" id="exportNote"></p>
+      <button class="main" id="export">Save video</button>
+      <div id="done" hidden><p id="doneMsg" role="status"></p><button class="wide" id="share">Share</button></div>
+    </section>
+  </div>
+  <nav id="tabs">
+    <button data-tab="noise">Noise</button><button data-tab="pauses">Pauses</button><button data-tab="repeats">Repeats</button><button data-tab="zoom">Zoom</button><button data-tab="export">Save</button>
+  </nav>
+</main>
+
+<div id="busy" hidden role="alertdialog" aria-labelledby="busyMsg"><div>
+  <p id="busyMsg"></p><progress id="busyBar" max="1"></progress><button id="busyCancel" class="wide" hidden>Cancel</button>
+</div></div>
+<div id="toast" role="status" hidden></div>
+<input type="file" id="file" accept="video/*" hidden>
+<script type="module" src="app.js"></script>
+</body>
+</html>

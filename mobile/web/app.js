@@ -1,0 +1,400 @@
+import * as D from './dsp.js';
+import { openVideo, readAudio, exportVideo, outputSize, BufferTarget, StreamTarget } from './export.js';
+
+const $ = (id) => document.getElementById(id);
+const phone = window.Phone;                                                // the Android side; absent in a browser
+const clockText = (t) => { const d = Math.round(t * 10); return `${Math.floor(d / 600)}:${(d % 600 / 10).toFixed(1).padStart(4, '0')}`; };
+
+// ---------------------------------------------------------------- background work
+const worker = new Worker('worker.js', { type: 'module' }), waiting = new Map();
+let jobId = 0;
+worker.onmessage = ({ data }) => {
+  const w = waiting.get(data.id);
+  if (data.progress !== undefined) return w.tick?.(data.progress);
+  waiting.delete(data.id);
+  data.error ? w.no(new Error(data.error)) : w.ok(data.result);
+};
+worker.onerror = (e) => { for (const w of waiting.values()) w.no(new Error(e.message || 'The sound engine stopped.')); waiting.clear(); };
+const run = (job, args, tick) => new Promise((ok, no) => { waiting.set(++jobId, { ok, no, tick }); worker.postMessage({ id: jobId, job, args }); });
+
+function busy(msg, cancel) {
+  $('busy').hidden = !msg;
+  if (!msg) return;
+  $('busyMsg').textContent = msg; $('busyBar').removeAttribute('value');
+  $('busyCancel').hidden = !cancel; $('busyCancel').onclick = cancel || null;
+}
+const tick = (p) => { $('busyBar').value = p; };
+let toastTimer;
+function toast(msg) { $('toast').textContent = msg; $('toast').hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => { $('toast').hidden = true; }, 5000); }
+
+// ---------------------------------------------------------------- the edit
+// All cuts are kept in the original video's seconds, so any choice can be changed later without redoing others.
+const defaults = () => ({
+  clean: false, strength: 100, preset: 'Normal', ...D.CUT_PRESETS.Normal, offsetDb: -22,
+  likeness: 0.7, accepted: [], manual: [], zoomMode: 'other', flips: [], ease: 0.4, amount: 15, focus: 35, size: 1080,
+});
+let S = defaults(), V = null;                                              // S: choices, V: the loaded video
+let keep = [], plan = [], spans = [], history = [], markA = null;
+
+const same = (a, b) => Math.abs(a - b) < 0.3;
+const activeRepeats = () => V.repeats.filter((r) => S.accepted.some((k) => same(k, r.from)));
+const sound = () => (S.clean ? V.cleaned[S.strength] : { pcm: V.raw, db: V.db });
+
+function change(fn, { undo = true } = {}) {
+  if (undo) { history.push(structuredClone(S)); if (history.length > 50) history.shift(); }
+  fn(S); refresh();
+}
+
+function refresh() {
+  const at = D.outToSrc(P.pos, keep);
+  const db = sound()?.db || V.db;
+  const speech = S.preset === 'Off' ? [[0, V.duration]] : D.computeKeep(db, V.duration, S);
+  const cuts = [...activeRepeats().map((r) => [r.from, r.to]), ...S.manual];
+  keep = D.snapKeep(D.subtract(speech, cuts), V.fps, V.duration);
+  V.speechParts = speech;
+  spans = D.sentenceSpans(keep).map(([from, to], i) => {
+    const key = D.outToSrc((from + to) / 2, keep);
+    let on = S.zoomMode === 'all' || (S.zoomMode === 'other' && i % 2 === 1);
+    if (S.flips.some((k) => D.srcToOut(k, keep) >= from && D.srcToOut(k, keep) < to)) on = !on;
+    return { from, to, key, on };
+  });
+  plan = spans.filter((s) => s.on).map((s) => ({ from: s.from, to: s.to, amount: S.amount / 100 }));
+  P.load(D.srcToOut(at, keep));
+  draw();
+}
+
+// ---------------------------------------------------------------- playing the edit
+// The edited sound is the clock; the picture follows it and jumps over the cuts.
+const P = {
+  pos: 0, playing: false, only: null, back: 0, node: null, ctx: null, until: null, original: false, lastSeek: 0,
+  get parts() { return this.only || keep; },
+  buffer() {
+    const s = this.original ? V.raw : (sound()?.pcm || V.raw), pcm = D.cutAudio(s, this.parts);
+    if (this.original && Number.isFinite(V.lufs)) {                        // same loudness, so the comparison is fair
+      const g = Math.min(10 ** ((-14 - V.lufs) / 20), 0.98 / (V.peak || 1));
+      for (let i = 0; i < pcm.length; i++) pcm[i] *= g;
+    }
+    const b = this.ctx.createBuffer(1, Math.max(1, pcm.length), D.RATE);
+    b.copyToChannel(pcm, 0);
+    return b;
+  },
+  load(pos) {
+    const was = this.playing;
+    this.stop();
+    this.buf = null;
+    this.pos = Math.min(Math.max(0, pos), D.totalOf(this.parts));
+    if (was) this.start(); else this.show(true);
+  },
+  start(until = null) {
+    if (!this.parts.length) return toast('Everything is cut. Lower a setting or press Undo.');
+    if (this.playing) this.stop();
+    this.ctx ??= new AudioContext({ sampleRate: D.RATE });
+    this.ctx.resume();
+    this.buf ??= this.buffer();
+    if (this.pos >= D.totalOf(this.parts) - 0.05) this.pos = 0;
+    this.until = until;
+    this.node = this.ctx.createBufferSource();
+    this.node.buffer = this.buf; this.node.connect(this.ctx.destination);
+    this.t0 = this.ctx.currentTime + 0.05 - this.pos;
+    this.node.start(this.ctx.currentTime + 0.05, this.pos);
+    this.playing = true;
+    $('video').currentTime = D.outToSrc(this.pos, this.parts);
+    $('video').play().catch(() => {});
+    $('play').textContent = 'Pause';
+    this.loop();
+  },
+  stop() {
+    cancelAnimationFrame(this.raf);
+    this.node?.stop(); this.node = null;
+    if (this.only && this.playing) { this.only = null; this.buf = null; this.pos = this.back; }
+    $('video').pause();
+    this.playing = false;
+    $('play').textContent = 'Play';
+  },
+  loop() {
+    const now = this.ctx.currentTime - this.t0 - (this.ctx.outputLatency || 0);
+    this.pos = Math.max(this.pos, now);
+    const end = this.until ?? D.totalOf(this.parts);
+    if (this.pos >= end) { this.pos = end; this.stop(); this.show(true); return; }
+    this.show(false);
+    this.raf = requestAnimationFrame(() => this.loop());
+  },
+  show(exact) {
+    const v = $('video'), want = D.outToSrc(this.pos, this.parts), off = Math.abs(v.currentTime - want), t = performance.now();
+    if (exact ? off > 0.01 : off > 0.12 && !v.seeking && t - this.lastSeek > 200) { v.currentTime = want; this.lastSeek = t; }
+    const z = this.only ? 1 : D.zoomAt(plan, this.pos, S.ease);
+    v.style.transformOrigin = `50% ${S.focus}%`;
+    v.style.transform = z === 1 ? '' : `scale(${z})`;
+    $('now').textContent = clockText(this.pos);
+    drawWave();
+  },
+  seek(pos) { const was = this.playing; this.stop(); this.pos = pos; if (was) this.start(); else this.show(true); },
+};
+
+// ---------------------------------------------------------------- drawing
+let waveBase = null;
+function drawWaveBase() {
+  const c = $('wave'), k = devicePixelRatio || 1, w = c.width = Math.round(c.clientWidth * k), h = c.height = Math.round(c.clientHeight * k);
+  waveBase = new OffscreenCanvas(w, h);
+  const g = waveBase.getContext('2d'), db = sound()?.db || V.db, x = (t) => t / V.duration * w;
+  const top = Math.max(-60, db.reduce((a, b) => Math.max(a, b), -60));
+  g.fillStyle = '#2b3c38';
+  for (const [a, b] of keep) g.fillRect(x(a), 0, x(b) - x(a), h);
+  g.fillStyle = '#ffc247';
+  for (const z of plan) for (const [a, b] of keepBetween(z.from, z.to)) g.fillRect(x(a), 0, x(b) - x(a), 4 * k);
+  let o = 0;
+  for (let px = 0; px < w; px++) {
+    let m = -90;
+    for (let i = Math.floor(px / w * db.length); i <= (px + 1) / w * db.length && i < db.length; i++) m = Math.max(m, db[i]);
+    const t = (px + 0.5) / w * V.duration;
+    while (o < keep.length && keep[o][1] < t) o++;
+    g.fillStyle = o < keep.length && t >= keep[o][0] ? '#6fc7ae' : '#7d4038';
+    const y = Math.max(1, (m - top + 45) / 45 * h * 0.8);
+    g.fillRect(px, (h - y) / 2 + 2 * k, 1, y);
+  }
+  if (markA !== null) { g.fillStyle = '#e8705f'; g.fillRect(x(markA) - k, 0, 3 * k, h); }
+}
+function keepBetween(from, to) {
+  const out = []; let o = 0;
+  for (const [a, b] of keep) { const s = Math.max(from, o), e = Math.min(to, o + b - a); if (e > s) out.push([a + s - o, a + e - o]); o += b - a; }
+  return out;
+}
+function drawWave() {
+  if (!waveBase) return;
+  const c = $('wave'), g = c.getContext('2d'), k = devicePixelRatio || 1;
+  g.clearRect(0, 0, c.width, c.height); g.drawImage(waveBase, 0, 0);
+  g.fillStyle = '#eef4f1'; g.fillRect(D.outToSrc(P.pos, P.parts) / V.duration * c.width - k, 0, 2 * k, c.height);
+}
+
+function row(text, small, ...buttons) {
+  const li = document.createElement('li'), d = document.createElement('div'), s = document.createElement('small');
+  d.textContent = text; s.textContent = small; d.append(s); li.append(d);
+  for (const [label, cls, fn] of buttons) {
+    const b = document.createElement('button'); b.textContent = label; b.className = cls; b.addEventListener('click', fn); li.append(b);
+  }
+  return li;
+}
+const choose = (id, v) => { for (const b of $(id).children) { b.setAttribute('role', 'radio'); b.setAttribute('aria-checked', String(b.dataset.v === String(v))); } };
+
+/** Plays the earlier take and then the later one, as they were recorded. */
+function hear(...t) {
+  P.stop();
+  P.back = D.srcToOut(t[0], keep);
+  P.only = D.joinRanges([[t[0], t[1]], [t[2], Math.min(V.duration, t[3])]]); P.buf = null; P.pos = 0;
+  P.start();
+}
+
+function draw() {
+  const total = D.totalOf(keep);
+  $('length').textContent = `${clockText(V.duration)} now ${clockText(total)}`;
+  $('undo').disabled = !history.length;
+  $('cleanOn').checked = S.clean; choose('strength', S.strength); $('compare').disabled = !S.clean;
+  $('compare').textContent = P.original ? 'Listen to the cleaned sound' : 'Listen to the original sound';
+  choose('preset', S.preset);
+  for (const [id, v] of [['minSilence', S.minSilence], ['pad', S.pad], ['offset', S.offsetDb]]) { $(id).value = v; $(id).disabled = S.preset === 'Off'; }
+  $('minSilenceV').textContent = `${S.minSilence.toFixed(2)} s`; $('padV').textContent = `${S.pad.toFixed(2)} s`;
+  $('offsetV').textContent = S.offsetDb < -26 ? 'keep more' : S.offsetDb > -18 ? 'cut more' : 'normal';
+  const cut = V.duration - D.totalOf(V.speechParts);
+  $('pauseNote').textContent = S.preset === 'Off' ? 'Pauses are kept.' : `${cut.toFixed(1)} s of pauses removed. If soft words get cut, move Quiet speech to the left.`;
+
+  choose('sens', S.likeness);
+  const n = V.repeats.length;
+  $('repeatNote').textContent = V.repeatsBusy ? 'Looking for repeats…' : n
+    ? `${n} likely ${n === 1 ? 'repeat' : 'repeats'} found by sound. Press Hear to play both takes. Cut removes the earlier one and keeps the last.`
+    : 'No repeats found. Try Find more, or cut a part yourself below.';
+  $('cutAll').hidden = n < 2 || activeRepeats().length === n;
+  $('repeatList').replaceChildren(...V.repeats.map((r) => {
+    const on = S.accepted.some((k) => same(k, r.from));
+    return row(`${clockText(r.from)} to ${clockText(r.to)}`, `${(r.to - r.from).toFixed(1)} s, ${on ? 'cut' : 'not cut'}`,
+      ['Hear', '', () => hear(r.from, r.to, r.nextFrom, r.nextTo)],
+      [on ? 'Restore' : 'Cut', on ? '' : 'off', () => change((s) => { s.accepted = on ? s.accepted.filter((k) => !same(k, r.from)) : [...s.accepted, r.from]; })]);
+  }));
+  $('markA').textContent = markA === null ? 'Start here' : `Start ${clockText(markA)}`;
+  $('markB').disabled = markA === null;
+  $('manualList').replaceChildren(...S.manual.map((m, i) => row(`${clockText(m[0])} to ${clockText(m[1])}`, 'cut by you',
+    ['Restore', '', () => change((s) => { s.manual.splice(i, 1); })])));
+
+  choose('zoomMode', S.zoomMode); choose('zoomStyle', S.ease);
+  $('amount').value = S.amount; $('amountV').textContent = `${S.amount}%`;
+  $('focus').value = S.focus; $('focusV').textContent = S.focus <= 25 ? 'top' : S.focus >= 75 ? 'bottom' : S.focus < 45 ? 'face' : 'middle';
+  $('sentenceList').replaceChildren(...spans.map((s, i) => row(`${i + 1}. ${clockText(s.from)} to ${clockText(s.to)}`, s.on ? `zooms ${S.amount}%` : 'no zoom',
+    ['Play', '', () => { P.stop(); P.pos = s.from; P.start(s.to); }],
+    [s.on ? 'Zoom on' : 'Zoom off', s.on ? 'on' : '', () => change((c) => {
+      const mine = (k) => { const o = D.srcToOut(k, keep); return o >= s.from && o < s.to; };
+      c.flips = c.flips.some(mine) ? c.flips.filter((k) => !mine(k)) : [...c.flips, s.key];
+    })])));
+
+  choose('size', S.size);
+  const [w, h] = outputSize(V, S.size);
+  $('exportNote').textContent = `${w} × ${h}, ${V.fps} frames per second, ${clockText(total)} long. Keep the app open while it saves.`;
+  drawWaveBase(); drawWave();
+}
+
+// ---------------------------------------------------------------- opening a video
+async function load(file) {
+  phone?.awake(true);
+  try {
+    $('startMsg').textContent = '';
+    busy('Opening the video…');
+    const src = await openVideo(file);
+    busy('Reading the sound…');
+    const raw = await readAudio(src, tick);
+    busy('Finding pauses…');
+    const { db, lufs } = await run('analyse', { pcm: raw });
+    let peak = 0;
+    for (const v of raw) if (Math.abs(v) > peak) peak = Math.abs(v);
+    if (peak < 0.001) throw new Error('The sound in this video is silent, so there are no pauses to find.');
+    if (V) { URL.revokeObjectURL(V.url); V.input.dispose(); }
+    V = { ...src, file, raw, db, lufs, peak, cleaned: {}, repeats: [], url: URL.createObjectURL(file) };
+    S = defaults(); history = []; markA = null; keep = []; P.pos = 0; P.original = false;
+    $('start').hidden = true; $('editor').hidden = false; $('done').hidden = true;
+    $('video').src = V.url;
+    $('frame').style.aspectRatio = `${V.width} / ${V.height}`;
+    openTab('noise');
+    refresh();
+    busy();
+    await lookForRepeats();
+  } catch (e) {
+    console.error(e);
+    busy();
+    (V ? toast : (m) => { $('startMsg').textContent = m; })(e.message || 'This video could not be opened.');
+  } finally { phone?.awake(false); }
+}
+
+async function lookForRepeats() {
+  const mine = V, limit = S.likeness;
+  V.repeatsBusy = true; draw();
+  try {
+    const found = await run('repeats', { pcm: V.raw, db: V.db, limit });
+    if (V !== mine || S.likeness !== limit) return;
+    V.repeats = found;
+  } catch (e) { toast(e.message); }
+  V.repeatsBusy = false;
+  refresh();
+}
+
+async function ensureClean(strength) {
+  if (V.cleaned[strength]) return true;
+  P.stop(); phone?.awake(true);
+  busy('Cleaning the sound on your phone…');
+  try { V.cleaned = { [strength]: await run('clean', { pcm: V.raw, limit: strength }, tick) }; return true; }
+  catch (e) { console.error(e); toast(`The sound could not be cleaned: ${e.message}`); return false; }
+  finally { busy(); phone?.awake(false); }
+}
+
+// ---------------------------------------------------------------- saving
+const b64 = (bytes) => new Promise((ok, no) => {
+  const r = new FileReader();
+  r.onload = () => ok(r.result.slice(r.result.indexOf(',') + 1)); r.onerror = () => no(r.error);
+  r.readAsDataURL(new Blob([bytes]));
+});
+
+async function save() {
+  if (!keep.length) return toast('Everything is cut. Lower a setting or press Undo.');
+  P.stop(); $('done').hidden = true;
+  const stop = new AbortController(), name = `MobileReelStudio_${new Date().toISOString().slice(0, 19).replace(/[-:]/g, '').replace('T', '_')}.mp4`;
+  busy('Saving your video… 0%', () => stop.abort());
+  phone?.awake(true);
+  const started = performance.now();
+  try {
+    let target;
+    if (phone) {
+      const check = (r) => { if (r) throw new Error(r); };
+      check(phone.begin());
+      target = new StreamTarget(new WritableStream({
+        async write({ data, position }) {                                  // the header is written last, at the start of the file
+          for (let i = 0; i < data.length; i += 1 << 20) check(phone.write(String(position + i), await b64(data.subarray(i, i + (1 << 20)))));
+        },
+      }), { chunked: true, chunkSize: 4 << 20 });
+    } else target = new BufferTarget();
+    await exportVideo({
+      src: V, pcm: sound().pcm, keep, plan, ease: S.ease, focusY: S.focus / 100, short: S.size, target, signal: stop.signal,
+      onProgress: (p) => {
+        const left = (performance.now() - started) / p * (1 - p) / 1000;
+        $('busyMsg').textContent = `Saving your video… ${Math.round(p * 100)}%${p > 0.05 ? `, about ${left < 60 ? `${Math.ceil(left)} s` : `${Math.ceil(left / 60)} min`} left` : ''}`;
+        tick(p);
+      },
+    });
+    if (phone) {
+      busy('Adding it to your gallery…');
+      await new Promise((ok) => setTimeout(ok, 50));
+      const r = phone.finish(name);
+      if (r) throw new Error(r);
+      $('doneMsg').textContent = 'Saved to your gallery, in the MobileReelStudio album.';
+    } else {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([target.buffer], { type: 'video/mp4' })); a.download = name; a.click();
+      $('doneMsg').textContent = 'Saved to your downloads.';
+    }
+    $('share').hidden = !phone; $('done').hidden = false;
+  } catch (e) {
+    phone?.discard();
+    if (e.name !== 'AbortError') { console.error(e); toast(`The video could not be saved: ${e.message}`); }
+  } finally { busy(); phone?.awake(false); }
+}
+
+// ---------------------------------------------------------------- controls
+function openTab(name) {
+  for (const s of document.querySelectorAll('#panels > section')) s.hidden = s.dataset.tab !== name;
+  for (const b of $('tabs').children) b.setAttribute('aria-current', String(b.dataset.tab === name));
+  $('panels').scrollTop = 0;
+}
+const onChoice = (id, fn) => $(id).addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) fn(b.dataset.v); });
+/** One undo step per drag, however many small moves it has. */
+function onSlide(id, fn) {
+  let fresh = true;
+  $(id).addEventListener('input', () => { change((s) => fn(s, Number($(id).value)), { undo: fresh }); fresh = false; });
+  $(id).addEventListener('change', () => { fresh = true; });
+}
+$('pick').onclick = () => $('file').click();
+$('close').onclick = () => { P.stop(); $('file').click(); };
+$('file').onchange = () => { const f = $('file').files[0]; $('file').value = ''; if (f) load(f); };
+$('play').onclick = () => { if (P.playing) { P.stop(); P.show(true); } else P.start(); };
+$('undo').onclick = async () => {
+  const last = history.pop(), sens = S.likeness;
+  if (last.clean && !(await ensureClean(last.strength))) return;
+  S = last; if (!S.clean) P.original = false;
+  refresh(); if (S.likeness !== sens) lookForRepeats();
+};
+$('tabs').onclick = (e) => { const b = e.target.closest('button'); if (b) openTab(b.dataset.tab); };
+$('cleanOn').onchange = async (e) => {
+  const on = e.target.checked;
+  if (on && !(await ensureClean(S.strength))) { e.target.checked = false; return; }
+  P.original = false; change((s) => { s.clean = on; });
+};
+onChoice('strength', async (v) => { if (S.clean && !(await ensureClean(Number(v)))) return; change((s) => { s.strength = Number(v); }); });
+$('compare').onclick = () => { P.original = !P.original; P.load(P.pos); if (!P.playing) P.start(); draw(); };
+onChoice('preset', (v) => change((s) => { s.preset = v; Object.assign(s, D.CUT_PRESETS[v]); }));
+onSlide('minSilence', (s, v) => { s.minSilence = v; s.preset = 'Custom'; });
+onSlide('pad', (s, v) => { s.pad = v; s.preset = 'Custom'; });
+onSlide('offset', (s, v) => { s.offsetDb = v; });
+onChoice('sens', (v) => { change((s) => { s.likeness = Number(v); }); lookForRepeats(); });
+$('cutAll').onclick = () => change((s) => { s.accepted = V.repeats.map((r) => r.from); });
+$('markA').onclick = () => { markA = D.outToSrc(P.pos, keep); draw(); };
+$('markB').onclick = () => {
+  const b = D.outToSrc(P.pos, keep), r = [Math.min(markA, b), Math.max(markA, b)];
+  if (r[1] - r[0] < 0.1) return toast('Move to the end of the part first, then press End here.');
+  markA = null; P.stop(); change((s) => { s.manual.push(r); });
+};
+onChoice('zoomMode', (v) => change((s) => { s.zoomMode = v; s.flips = []; }));
+onChoice('zoomStyle', (v) => change((s) => { s.ease = Number(v); }));
+onSlide('amount', (s, v) => { s.amount = v; });
+onSlide('focus', (s, v) => { s.focus = v; });
+onChoice('size', (v) => change((s) => { s.size = Number(v); }));
+$('export').onclick = save;
+$('share').onclick = () => phone?.share();
+const scrub = (e) => { const r = $('wave').getBoundingClientRect(); P.seek(D.srcToOut(Math.min(0.999, Math.max(0, (e.clientX - r.left) / r.width)) * V.duration, keep)); };
+$('wave').onpointerdown = (e) => { $('wave').setPointerCapture(e.pointerId); scrub(e); };
+$('wave').onpointermove = (e) => { if (e.buttons) scrub(e); };
+window.addEventListener('resize', () => { if (V) { drawWaveBase(); drawWave(); } });
+document.addEventListener('visibilitychange', () => { if (document.hidden && P.playing) { P.stop(); P.show(true); } });
+/** Android's Back button: true means the app dealt with it. */
+window.onBack = () => {
+  if (!$('busy').hidden) { if (!$('busyCancel').hidden) $('busyCancel').click(); return true; }
+  if (P.playing) { P.stop(); return true; }
+  return false;
+};
+if (!window.VideoEncoder || !window.AudioDecoder || !HTMLScriptElement.supports?.('importmap')) {
+  $('pick').disabled = true;
+  $('startMsg').textContent = 'This phone needs a newer Android System WebView. Update it in the Play Store, then open this app again.';
+}
