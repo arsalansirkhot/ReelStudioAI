@@ -1,6 +1,7 @@
 // Reads the original file straight from the phone and writes the edited MP4. Nothing is uploaded.
 import * as MB from './vendor/mediabunny.min.mjs';
 import { RATE, cutAudio, zoomAt } from './dsp.js';
+import { drawText } from './text.js';
 import { drawBackdrop, outputSize, place } from './frame.js';
 
 export async function openVideo(file) {
@@ -35,7 +36,7 @@ export async function readAudio(src, onProgress) {
   return (await ctx.startRendering()).getChannelData(0);
 }
 
-export async function exportVideo({ src, pcm, keep, plan, zoomStyle, focusY, short, shape, fill, move, target, signal, onProgress }) {
+export async function exportVideo({ src, pcm, keep, plan, zoomStyle, focusY, short, shape, fill, move, text, target, signal, onProgress }) {
   const { fps } = src, [w, h] = outputSize(src, short, shape, fill), at = place(src, shape, fill, move);
   const bare = at.w < 0.999 || at.h < 0.999;                               // the picture does not cover the frame
   const bitrate = Math.round(Math.min(50e6, Math.max(3e6, w * h * fps * 0.19)));
@@ -72,6 +73,8 @@ export async function exportVideo({ src, pcm, keep, plan, zoomStyle, focusY, sho
         ctx.setTransform(z, 0, 0, z, w * (1 - z) * 0.5, h * (1 - z) * focusY);
         if (bare) drawBackdrop(ctx, w, h, (g, ...r) => frame.draw(g, ...r), src);
         frame.draw(ctx, at.x * w, at.y * h, at.w * w, at.h * h);
+        ctx.setTransform(1, 0, 0, 1, 0, 0);                                // the text stays still while the picture zooms
+        drawText(ctx, w, h, t, text);
         frame.close();
       }
       await pic.add(t, 1 / fps);

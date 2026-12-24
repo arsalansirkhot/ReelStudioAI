@@ -1,5 +1,6 @@
 import * as D from './dsp.js';
 import { drawBackdrop, outputSize, place, ratioOf } from './frame.js';
+import { FONTS, current, drawText, punchPlan, subtitlePlan, wordKey, wordsOf } from './text.js';
 import { Picture } from './picture.js';
 import { openVideo, readAudio, exportVideo, BufferTarget, StreamTarget } from './export.js';
 
@@ -31,13 +32,16 @@ function toast(msg) { $('toast').textContent = msg; $('toast').hidden = false; c
 
 // ---------------------------------------------------------------- the edit
 // All cuts are kept in the original video's seconds, so any choice can be changed later without redoing others.
+const HOME = { sub: { x: 0.5, y: 0.91 }, punch: { x: 0.5, y: 0.33 } };         // as in the sample video
 const defaults = () => ({
   clean: false, strength: 100, preset: 'Normal', ...D.CUT_PRESETS.Normal, offsetDb: -22,
   likeness: 0.7, accepted: [], manual: [], zoomMode: 'other', flips: [], zoomStyle: 'slow', amount: 15, focus: 35, size: 1080,
   shape: 'original', fill: true, move: 50, script: { text: '', language: 'kokni', lines: [], takes: [] },
+  subs: true, subSize: 5.2, subCount: 4, subPlain: true, subAt: { ...HOME.sub },
+  chosen: [], punchSize: 16, punchAt: { ...HOME.punch }, punchPlaces: {}, punchEach: false,
 });
 let S = defaults(), V = null;                                              // S: choices, V: the loaded video
-let keep = [], plan = [], spans = [], repeats = [], history = [], markA = null;
+let keep = [], plan = [], spans = [], repeats = [], text = null, history = [], markA = null;
 
 const same = (a, b) => Math.abs(a - b) < 0.3;
 const activeRepeats = () => repeats.filter((r) => S.accepted.some((k) => same(k, r.from)));
@@ -87,6 +91,11 @@ function refresh() {
     return { from, to, text, key, on };
   });
   plan = spans.filter((s) => s.on).map((s) => ({ from: s.from, to: s.to, amount: S.amount / 100 }));
+  text = {
+    subs: S.subs ? subtitlePlan(S.script, keep, { count: S.subCount, plain: S.subPlain }) : [],
+    punches: punchPlan(S.script, keep, S.chosen, S.punchPlaces, S.punchAt),
+    subAt: S.subAt, subSize: S.subSize, punchSize: S.punchSize,
+  };
   P.load(D.srcToOut(at, keep));
   draw();
 }
@@ -154,6 +163,7 @@ const P = {
     pic.style.transform = z === 1 ? '' : `scale(${z})`;
     const t = performance.now();
     if (t - this.backAt > 100) { this.backAt = t; drawBack(); }              // the blurred edges can change more slowly
+    showText();
     $('now').textContent = clockText(this.pos);
     drawWave();
   },
@@ -205,9 +215,81 @@ function layoutFrame() {
   for (const { style: v } of [$('video'), $('video2')]) { v.left = `${p.x * 100}%`; v.top = `${p.y * 100}%`; v.width = `${p.w * 100}%`; v.height = `${p.h * 100}%`; }
   const bare = p.w < 0.999 || p.h < 0.999, c = $('back');
   if (c.hidden === bare) c.hidden = !bare;
+  const o = $('text'), k = devicePixelRatio || 1;
+  o.width = Math.round(w * k); o.height = Math.round(w / r * k); shown = '';
+  showText();
   c.width = 270; c.height = Math.round(270 / r);
   drawBack();
 }
+let shown = '', boxes = {};
+/** Draws the subtitles and punch words for this moment, only when they change. */
+function showText() {
+  const c = $('text'), ok = text && !P.only;
+  const id = ok ? JSON.stringify([current(text.subs, P.pos)?.text, current(text.punches, P.pos), text.subAt, text.subSize, text.punchSize, c.width, c.height]) : '-';
+  if (id === shown) return;
+  shown = id;
+  const g = c.getContext('2d');
+  g.clearRect(0, 0, c.width, c.height);
+  boxes = ok ? drawText(g, c.width, c.height, P.pos, text) : {};
+  if (drag?.guide) { g.fillStyle = '#ffc247'; g.fillRect(c.width / 2 - 1, 0, 2, c.height); }
+}
+
+let drag = null;
+function startDrag(e) {
+  const c = $('text'), r = c.getBoundingClientRect(), k = c.width / r.width, x = (e.clientX - r.left) * k, y = (e.clientY - r.top) * k, slack = 14 * k;
+  const hit = ['punch', 'sub'].find((n) => boxes[n] && x > boxes[n].x - slack && x < boxes[n].x + boxes[n].w + slack && y > boxes[n].y - slack && y < boxes[n].y + boxes[n].h + slack);
+  if (!hit) return;
+  if (P.playing) { P.stop(); P.show(true); }                               // hold the text still under the finger
+  const b = boxes[hit];
+  c.setPointerCapture(e.pointerId);
+  drag = { hit, key: b.key, r, dx: (b.x + b.w / 2) / c.width - (e.clientX - r.left) / r.width, dy: (b.y + b.h / 2) / c.height - (e.clientY - r.top) / r.height, before: structuredClone(S), moved: false };
+}
+function moveDrag(e) {
+  if (!drag) return;
+  const { r, hit, key } = drag, part = (v) => Math.min(1, Math.max(0, v));
+  const at = { x: part((e.clientX - r.left) / r.width + drag.dx), y: part((e.clientY - r.top) / r.height + drag.dy) };
+  drag.guide = Math.abs(at.x - 0.5) < 0.02;
+  if (drag.guide) at.x = 0.5;
+  drag.moved = true;
+  if (hit === 'sub') S.subAt = text.subAt = at;
+  else if (S.punchEach) S.punchPlaces = { ...S.punchPlaces, [key]: at };
+  else { S.punchAt = at; S.punchPlaces = {}; }
+  if (hit === 'punch') text.punches = punchPlan(S.script, keep, S.chosen, S.punchPlaces, S.punchAt);
+  shown = ''; showText();
+}
+function endDrag() {
+  if (!drag) return;
+  const { moved, before } = drag;
+  drag = null; shown = '';
+  if (moved) { history.push(before); refresh(); } else showText();
+}
+
+function drawTextTab() {
+  const ready = S.script.takes.length > 0;
+  $('noText').hidden = ready; $('textTools').hidden = !ready;
+  if (!ready) return;
+  $('subsOn').checked = S.subs;
+  for (const [id, unit] of [['subSize', '%'], ['subCount', ''], ['punchSize', '%']]) { $(id).value = S[id]; $(`${id}V`).textContent = `${S[id]}${unit}`; }
+  choose('subPlain', S.subPlain ? 1 : 0); choose('punchEach', S.punchEach ? 1 : 0);
+  $('punchNote').textContent = 'Tap the words that should show big and red. Words next to each other show together.';
+  const heard = S.script.lines.filter((l, k) => S.script.takes.some((t) => t.line === k));
+  $('wordList').replaceChildren(...[...new Set(heard)].map((line) => {
+    const box = document.createElement('div');
+    box.className = 'words';
+    wordsOf(line).forEach((w, k) => {
+      const b = document.createElement('button'), key = wordKey(line, k), on = S.chosen.includes(key);
+      b.textContent = w; b.setAttribute('aria-pressed', String(on));
+      b.addEventListener('click', () => {
+        change((s) => { s.chosen = on ? s.chosen.filter((c) => c !== key) : [...s.chosen, key]; });
+        const times = S.script.takes.filter((t) => S.script.lines[t.line] === line).flatMap((t) => t.words.filter((x) => x[0] === k)).map((x) => D.srcToOut((x[1] + x[2]) / 2, keep));
+        if (!on && times.length) { P.stop(); P.pos = Math.min(times[times.length - 1], D.totalOf(keep) - 0.05); P.show(true); }   // show it straight away
+      });
+      box.append(b);
+    });
+    return box;
+  }));
+}
+
 function drawBack() {
   const c = $('back'), v = picture.front;
   if (!c.hidden && v.readyState >= 2) drawBackdrop(c.getContext('2d'), c.width, c.height, (g, ...r) => g.drawImage(v, ...r), V);
@@ -280,12 +362,19 @@ function draw() {
   choose('ratio', S.shape); choose('fill', S.fill ? 1 : 0); $('move').value = S.move;
   $('shape').textContent = S.shape === 'original' ? 'Shape: original' : `Shape: ${S.shape}`;
   $('fitting').hidden = S.shape === 'original'; $('moveRow').hidden = !S.fill;
-  drawScript(); layoutFrame();
+  drawScript(); drawTextTab(); layoutFrame();
 
   choose('size', S.size);
   const [w, h] = outputSize(V, S.size, S.shape, S.fill);
   $('exportNote').textContent = `${w} × ${h}, ${V.fps} frames per second, ${clockText(total)} long. Keep the app open while it saves.`;
   drawWaveBase(); drawWave();
+}
+
+/** Moves the ends of a take and spreads its words over the new length. */
+function retime(take, from, to) {
+  const k = (to - from) / (take.to - take.from), move = (t) => from + (t - take.from) * k;
+  take.words = take.words.map(([n, a, b]) => [n, move(a), move(b)]);
+  take.from = from; take.to = to;
 }
 
 function drawScript() {
@@ -294,7 +383,7 @@ function drawScript() {
   if (document.activeElement !== box) box.value = text;
   const heard = new Set(takes.map((t) => t.line)), missing = lines.length - heard.size;
   $('scriptNote').textContent = !takes.length
-    ? 'The app finds each sentence of your script in the video. It then suggests cutting earlier takes, and zooms on real sentences. The script is not shown on the video.'
+    ? 'The app finds each sentence of your script in the video. It then suggests cutting earlier takes, and zooms on real sentences. The Text tab uses it for subtitles and punch words.'
     : `${heard.size} of ${lines.length} sentences found.${missing ? ' The ones not found may have been left out or said differently.' : ''} Press Play to check. If a sentence starts at the wrong place, go to where it starts and press Starts here.`;
   $('scriptMatch').textContent = takes.length ? 'Match again' : 'Match to video';
   const rows = [];
@@ -308,7 +397,7 @@ function drawScript() {
         ['Starts here', '', () => {
           const at = D.outToSrc(P.pos, keep);
           if (at >= t.to - 0.2 || (i && at <= takes[i - 1].from + 0.2)) return toast('Go to where this sentence starts first, between the sentences around it.');
-          change((s) => { const all = s.script.takes; all[i].from = at; if (i && all[i - 1].to > at) all[i - 1].to = at; });
+          change((s) => { const all = s.script.takes; retime(all[i], at, all[i].to); if (i && all[i - 1].to > at) retime(all[i - 1], all[i - 1].from, at); });
         }])]);
     });
   });
@@ -351,7 +440,9 @@ async function load(file) {
     if (peak < 0.001) throw new Error('The sound in this video is silent, so there are no pauses to find.');
     if (V) { URL.revokeObjectURL(V.url); V.input.dispose(); }
     V = { ...src, file, raw, db, lufs, peak, cleaned: {}, repeats: [], url: URL.createObjectURL(file) };
-    S = defaults(); history = []; markA = null; keep = []; P.pos = 0; P.original = false;
+    S = defaults(); history = [];
+    if (V.width > V.height) S.subSize = 3.6;                               // the sample's size; tall videos need larger letters
+    await Promise.all(FONTS.map((f) => document.fonts.load(f, 'Aaअ'))); markA = null; keep = []; P.pos = 0; P.original = false;
     $('start').hidden = true; $('editor').hidden = false; $('done').hidden = true;
     picture.open(V.url);
     openTab('noise');
@@ -412,7 +503,7 @@ async function save() {
       }), { chunked: true, chunkSize: 4 << 20 });
     } else target = new BufferTarget();
     await exportVideo({
-      src: V, pcm: sound().pcm, keep, plan, zoomStyle: S.zoomStyle, focusY: S.focus / 100, short: S.size, shape: S.shape, fill: S.fill, move: S.move / 100, target, signal: stop.signal,
+      src: V, pcm: sound().pcm, keep, plan, zoomStyle: S.zoomStyle, focusY: S.focus / 100, short: S.size, shape: S.shape, fill: S.fill, move: S.move / 100, text, target, signal: stop.signal,
       onProgress: (p) => {
         const left = (performance.now() - started) / p * (1 - p) / 1000;
         $('busyMsg').textContent = `Saving your video… ${Math.round(p * 100)}%${p > 0.05 ? `, about ${left < 60 ? `${Math.ceil(left)} s` : `${Math.ceil(left / 60)} min`} left` : ''}`;
@@ -485,6 +576,14 @@ onChoice('zoomStyle', (v) => change((s) => { s.zoomStyle = v; }));
 onSlide('amount', (s, v) => { s.amount = v; });
 onSlide('focus', (s, v) => { s.focus = v; });
 onChoice('size', (v) => change((s) => { s.size = Number(v); }));
+$('goScript').onclick = () => openTab('script');
+$('subsOn').onchange = (e) => change((s) => { s.subs = e.target.checked; });
+for (const id of ['subSize', 'subCount', 'punchSize']) onSlide(id, (s, v) => { s[id] = v; });
+onChoice('subPlain', (v) => change((s) => { s.subPlain = v === '1'; }));
+onChoice('punchEach', (v) => change((s) => { s.punchEach = v === '1'; }));
+$('resetPlaces').onclick = () => change((s) => { s.subAt = { ...HOME.sub }; s.punchAt = { ...HOME.punch }; s.punchPlaces = {}; });
+$('text').onpointerdown = startDrag; $('text').onpointermove = moveDrag;
+$('text').onpointerup = $('text').onpointercancel = endDrag;
 $('shape').onclick = () => openTab('shape');
 onChoice('ratio', (v) => change((s) => { s.shape = v; }));
 onChoice('fill', (v) => change((s) => { s.fill = v === '1'; }));

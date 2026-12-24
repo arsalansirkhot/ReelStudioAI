@@ -29,3 +29,15 @@ for (const shape of ['9:16', '4:5', '1:1', '16:9']) for (const fill of [true, fa
   near(w / h, F.SHAPES[shape], 0.01); near((p.w * w) / (p.h * h), 1080 / 1920, 0.01);   // right shape, picture not stretched
 }
 console.log('ok');
+{
+  const T = await import('../web/text.js');
+  const script = { lines: ["Horse's legs sank into the sand."], takes: [{ line: 0, from: 1, to: 4, words: [[0, 1, 1.5], [1, 1.5, 2], [2, 2, 2.5], [3, 2.5, 3], [4, 3, 3.4], [5, 3.4, 4]] }] };
+  const kept = [[0.9, 2.6], [2.9, 4.1]], key = (k) => T.wordKey(script.lines[0], k);
+  const subs = T.subtitlePlan(script, kept, { count: 3, plain: true });
+  assert.deepEqual(subs.map((s) => s.text), ["horse's legs sank", 'the sand']);      // "into" was cut out of the video
+  near(subs[0].from, 0.1); near(subs[1].from, 1.8);
+  const p = T.punchPlan(script, kept, [key(0), key(1), key(2), key(5)], { [key(5)]: { x: 0.2, y: 0.2 } }, { x: 0.5, y: 0.33 });
+  assert.deepEqual(p.map((q) => q.text), ["HORSE'S LEGS SANK", 'SAND']);
+  assert.deepEqual(p.map((q) => q.at.x), [0.5, 0.2]);
+}
+console.log('text ok');

@@ -22,9 +22,9 @@
     <span id="length"></span>
     <button id="undo" class="quiet" disabled>Undo</button>
   </header>
-  <div id="stage"><div id="frame"><div id="pic"><canvas id="back" hidden></canvas><video id="video" playsinline muted preload="auto" style="z-index: 1"></video><video id="video2" playsinline muted preload="auto"></video></div></div><button id="shape">Shape</button><button id="play">Play</button></div>
+  <div id="stage"><div id="frame"><div id="pic"><canvas id="back" hidden></canvas><video id="video" playsinline muted preload="auto" style="z-index: 1"></video><video id="video2" playsinline muted preload="auto"></video></div><canvas id="text" aria-label="Subtitles and punch words. Drag to move them."></canvas></div></div>
   <canvas id="wave" aria-label="Sound of the whole video. Tap to move."></canvas>
-  <div id="clock"><span id="now">0:00.0</span><span id="hint">Tap the sound strip to move</span></div>
+  <div id="clock"><button id="shape">Shape</button><span id="now">0:00.0</span><button id="play">Play</button></div>
 
   <div id="panels">
     <section data-tab="noise">
@@ -90,6 +90,30 @@
       <h2>Sentences</h2>
       <ul id="sentenceList"></ul>
     </section>
+    <section data-tab="text" hidden>
+      <div id="noText">
+        <p class="note">Subtitles and punch words come from your script. Add it and match it to the video first.</p>
+        <button id="goScript" class="main">Add your script</button>
+      </div>
+      <div id="textTools" hidden>
+        <label class="switch"><span>Show subtitles</span><input type="checkbox" id="subsOn"></label>
+        <p class="note">Drag the subtitles or a punch word on the video to place it.</p>
+        <label class="slide"><span>Subtitle size <b id="subSizeV"></b></span><input type="range" id="subSize" min="2.5" max="10" step="0.1"></label>
+        <label class="slide"><span>Words at a time <b id="subCountV"></b></span><input type="range" id="subCount" min="1" max="8" step="1"></label>
+        <div class="choices" id="subPlain" role="radiogroup" aria-label="Letters in the subtitles">
+          <button data-v="1">small letters, no marks</button><button data-v="0">As in the script</button>
+        </div>
+        <h2>Punch words</h2>
+        <p class="note" id="punchNote"></p>
+        <div id="wordList"></div>
+        <label class="slide"><span>Punch word size <b id="punchSizeV"></b></span><input type="range" id="punchSize" min="5" max="30" step="0.5"></label>
+        <h2>When I drag a punch word, move</h2>
+        <div class="choices" id="punchEach" role="radiogroup" aria-label="What dragging a punch word moves">
+          <button data-v="0">All punch words</button><button data-v="1">Only that one</button>
+        </div>
+        <button id="resetPlaces" class="wide">Put text back in its usual place</button>
+      </div>
+    </section>
     <section data-tab="export" hidden>
       <div class="choices" id="size" role="radiogroup" aria-label="Video size">
         <button data-v="1080">1080p</button><button data-v="720">720p</button><button data-v="0">Original</button>
@@ -100,7 +124,7 @@
     </section>
   </div>
   <nav id="tabs">
-    <button data-tab="noise">Noise</button><button data-tab="script">Script</button><button data-tab="pauses">Pauses</button><button data-tab="repeats">Repeats</button><button data-tab="zoom">Zoom</button><button data-tab="export">Save</button>
+    <button data-tab="noise">Noise</button><button data-tab="script">Script</button><button data-tab="pauses">Pauses</button><button data-tab="repeats">Repeats</button><button data-tab="zoom">Zoom</button><button data-tab="text">Text</button><button data-tab="export">Save</button>
   </nav>
 </main>
 

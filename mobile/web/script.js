@@ -47,8 +47,15 @@ export async function createVoice(load) {
   const engine = await load(), voice = await new engine.eSpeakNGWorker();
   return (text, lang) => {
     voice.set_voice(lang); voice.set_rate(150);
-    const parts = [];
-    voice.synthesize(text, (audio) => { if (audio) parts.push(audio instanceof ArrayBuffer ? new Int16Array(audio) : Int16Array.from(audio)); });
+    const parts = [], words = [], ends = [];                               // words: when each script word starts, in seconds
+    text.replace(/\S+/g, (w, at) => { ends.push(at + w.length); return w; });
+    voice.synthesize(text, (audio, events) => {
+      for (const e of events || []) {
+        const k = e.type === 'word' ? ends.findIndex((end) => e.text_position - 1 < end) : -1;
+        if (k >= 0) words[k] ??= e.audio_position / 1000;
+      }
+      if (audio) parts.push(audio instanceof ArrayBuffer ? new Int16Array(audio) : Int16Array.from(audio));
+    });
     const n = parts.reduce((s, p) => s + p.length, 0), pcm = new Float32Array(Math.ceil(n * RATE / 22050));
     const all = new Int16Array(n);
     let o = 0;
@@ -57,7 +64,8 @@ export async function createVoice(load) {
       const x = i * 22050 / RATE, k = Math.floor(x), f = x - k;
       pcm[i] = ((all[k] || 0) * (1 - f) + (all[k + 1] || 0) * f) / 32768;
     }
-    return pcm;
+    for (let k = 0; k < ends.length; k++) words[k] ??= k ? words[k - 1] : 0;
+    return { pcm, words };
   };
 }
 
@@ -82,16 +90,17 @@ export const COST = { other: 1.02, jump: 3, midJump: 4, noPause: 5, stay: 0.08, 
 /**
  * readings: the built-in voice's sound for each sentence. The search may go back to the start of any sentence (a
  * retake), leave sentences out, and pass over speech that is not in the script.
- * Returns every take found: [{line, from, to, part, score}], part = how much of the sentence it covers (0 to 1).
+ * Returns every take found: [{line, from, to, part, score, words}], part = how much of the sentence it covers (0 to 1),
+ * words = [word number, from, to] for each word that was said.
  */
 export function matchScript(pcm, db, readings, onProgress) {
   const frames = speechFrames(db), n = frames.length >> 1;
   const A = halve(features(pcm, frames), frames.length);
   let total = 0;
-  for (const r of readings) total += r.length;
+  for (const r of readings) total += r.pcm.length;
   const all = new Float32Array(total);
   let o = 0;
-  const bounds = readings.map((r) => { all.set(r, o); o += r.length; return o; });
+  const bounds = readings.map((r) => { all.set(r.pcm, o); o += r.pcm.length; return o; });
   const vdb = levels(all), vf = speechFrames(vdb), B = halve(features(all, vf), vf.length), m = vf.length >> 1;
   const start = new Uint8Array(m + 1), line = new Int32Array(m);
   for (let t = 0, k = 0; t < m; t++) {
@@ -140,15 +149,22 @@ export function matchScript(pcm, db, readings, onProgress) {
   let t = hubFrom[n - 1], cur = null;
   for (let i = n - 1; i >= 0; i--) {
     if (t < 0) { cur = null; if (otherEnter[i] && i) t = hubFrom[i - 1]; continue; }
-    if (!cur || cur.line !== line[t]) { cur = { line: line[t], i1: i, t1: t, sum: 0 }; runs.push(cur); }
-    cur.i0 = i; cur.t0 = t; cur.sum += dist(i, t) / usual;
+    if (!cur || cur.line !== line[t]) { cur = { line: line[t], i1: i, t1: t, sum: 0, path: [] }; runs.push(cur); }
+    cur.i0 = i; cur.t0 = t; cur.path.push(i, t); cur.sum += dist(i, t) / usual;
     const s = step[i * m + t];
     if (s === 3) { cur = null; if (i) t = hubFrom[i - 1]; } else t -= s;
   }
   const size = readings.map(() => 0);
   for (let k = 0; k < m; k++) size[line[k]]++;
-  return runs.reverse().map((r) => ({
-    line: r.line, from: frames[2 * r.i0] * FRAME, to: (frames[2 * r.i1 + 1] + 1) * FRAME,
-    part: (r.t1 - r.t0 + 1) / size[r.line], score: r.sum / (r.i1 - r.i0 + 1),
-  }));
+  return runs.reverse().map((r) => {
+    const from = frames[2 * r.i0] * FRAME, to = (frames[2 * r.i1 + 1] + 1) * FRAME;
+    const offset = (r.line ? bounds[r.line - 1] : 0) / RATE, words = [];
+    let p = r.path.length - 2;                                             // the path runs backwards in time
+    readings[r.line].words.forEach((s, k) => {
+      while (p >= 0 && (vf[2 * r.path[p + 1]] + 2) * FRAME <= offset + s) p -= 2;
+      if (p >= 0 && (k === 0 || vf[2 * r.t0] * FRAME <= offset + s + 0.12)) words.push([k, frames[2 * r.path[p]] * FRAME]);
+    });
+    words.forEach((w, n) => { w[2] = Math.max(w[1] + 0.04, words[n + 1]?.[1] ?? to); });
+    return { line: r.line, from, to, words, part: (r.t1 - r.t0 + 1) / size[r.line], score: r.sum / (r.i1 - r.i0 + 1) };
+  });
 }

@@ -1,0 +1,95 @@
+// Subtitles and punch words: which words show when, and how they are drawn. The preview and the saved video both
+// call drawText, so what is placed in the preview is what gets saved. Positions are parts of the frame, 0 to 1.
+import { srcToOut, totalOf } from './dsp.js';
+
+export const FONTS = ['500 40px PoppinsReel', '800 40px PoppinsReel', '400 40px AntonReel'];
+const SUB_FONT = '500 {}px PoppinsReel, sans-serif', PUNCH_FONT = '400 {}px AntonReel, PoppinsReel, sans-serif', PUNCH_HINDI = '800 {}px PoppinsReel, sans-serif';
+export const wordsOf = (line) => line.split(/\s+/).filter(Boolean);
+export const wordKey = (line, k) => `${line}|${k}`;
+const bare = (w) => w.replace(/^[^\p{L}\p{M}\p{N}]+|[^\p{L}\p{M}\p{N}]+$/gu, '');
+
+/** Every spoken script word that is still in the edit: {text, key, from, to} in the edited video's seconds. */
+function spoken(script, keep) {
+  const out = [];
+  script.takes.forEach((take, group) => {
+    const line = script.lines[take.line], words = wordsOf(line);
+    take.words.forEach(([k, a, b]) => {
+      const mid = (a + b) / 2, from = srcToOut(a, keep), to = srcToOut(b, keep);
+      if (!bare(words[k]) || !keep.some(([x, y]) => mid >= x && mid < y)) return;
+      out.push({ text: words[k], key: wordKey(line, k), k, group, from, to });
+    });
+  });
+  return out.sort((a, b) => a.from - b.from);
+}
+
+/** Subtitles of a few words each, never running over from one sentence into the next. */
+export function subtitlePlan(script, keep, { count, plain }) {
+  const groups = [];
+  for (const w of spoken(script, keep)) {
+    const g = groups[groups.length - 1];
+    if (g && g.group === w.group && g.words.length < count) g.words.push(w); else groups.push({ group: w.group, words: [w] });
+  }
+  return groups.map((g, i) => {
+    const from = g.words[0].from, end = g.words[g.words.length - 1].to + 0.25, next = groups[i + 1]?.words[0].from ?? totalOf(keep);
+    const text = g.words.map((w) => (plain ? bare(w.text).toLowerCase() : w.text)).join(' ');
+    return { text, from, to: next - end < 0.6 ? next : end };
+  });
+}
+
+/** Chosen words that follow each other become one punch text, up to about 20 letters. */
+export function punchPlan(script, keep, chosen, places, home) {
+  const out = [];
+  for (const w of spoken(script, keep)) {
+    if (!chosen.includes(w.key)) continue;
+    const p = out[out.length - 1], text = bare(w.text).toUpperCase();
+    if (p && p.group === w.group && p.last === w.k - 1 && p.text.length + text.length < 20) { p.text += ` ${text}`; p.last = w.k; p.end = w.to; }
+    else out.push({ key: w.key, group: w.group, last: w.k, text, from: w.from, end: w.to });
+  }
+  return out.map((p, i) => ({
+    key: p.key, text: p.text, from: p.from, at: places[p.key] || home,
+    to: Math.min(Math.max(p.end + 0.2, p.from + 0.6), out[i + 1]?.from ?? Infinity, totalOf(keep)),
+  }));
+}
+
+export const current = (list, t) => list.find((x) => t >= x.from && t < x.to);
+
+const fontAt = (font, px) => font.replace('{}', px.toFixed(2));
+function wrap(ctx, text, max) {
+  const lines = [''];
+  for (const w of text.split(' ')) {
+    const last = lines[lines.length - 1], joined = last ? `${last} ${w}` : w;
+    if (last && ctx.measureText(joined).width > max) lines.push(w); else lines[lines.length - 1] = joined;
+  }
+  return lines;
+}
+
+/** Draws one text around its place and returns its box, or nothing when there is no text. */
+function block(ctx, w, h, text, at, { font, px, max, color, shadow, gap, oneLine }) {
+  ctx.font = fontAt(font, px);
+  const lines = oneLine ? [text] : wrap(ctx, text, max);
+  let wide = Math.max(...lines.map((l) => ctx.measureText(l).width));
+  if (wide > max) { px *= max / wide; wide = max; ctx.font = fontAt(font, px); }
+  const m = ctx.measureText('HO'), step = px * gap, tall = m.actualBoundingBoxAscent;
+  const bw = wide / 2, bh = (tall + step * (lines.length - 1)) / 2;
+  const x = Math.min(w - bw, Math.max(bw, at.x * w)), y = Math.min(h - bh - px * 0.3, Math.max(bh + px * 0.3, at.y * h));   // stays inside the frame
+  ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
+  ctx.shadowColor = shadow; ctx.shadowBlur = px * 0.14; ctx.shadowOffsetX = 0; ctx.shadowOffsetY = px * 0.05;
+  ctx.fillStyle = color;
+  lines.forEach((l, i) => ctx.fillText(l, x, y - bh + tall + i * step));
+  ctx.shadowColor = 'transparent'; ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;
+  return { x: x - bw, y: y - bh, w: bw * 2, h: bh * 2 };
+}
+
+/**
+ * text: {subs, punches, subAt, subSize, punchSize}; sizes are percent of the frame's width.
+ * Returns the boxes that were drawn, for dragging: {sub, punch}.
+ */
+export function drawText(ctx, w, h, t, text) {
+  const sub = current(text.subs, t), punch = current(text.punches, t), boxes = {};
+  if (sub) boxes.sub = block(ctx, w, h, sub.text, text.subAt, { font: SUB_FONT, px: w * text.subSize / 100, max: w * 0.9, color: '#fff', shadow: 'rgb(0 0 0 / .75)', gap: 1.3 });
+  if (punch) {
+    const hindi = /\p{Script=Devanagari}/u.test(punch.text);
+    boxes.punch = { ...block(ctx, w, h, punch.text, punch.at, { font: hindi ? PUNCH_HINDI : PUNCH_FONT, px: w * text.punchSize / 100, max: w * 0.72, color: '#d31b20', shadow: 'rgb(0 0 0 / .45)', gap: 1.1, oneLine: true }), key: punch.key };
+  }
+  return boxes;
+}
