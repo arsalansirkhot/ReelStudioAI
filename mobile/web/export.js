@@ -2,7 +2,7 @@
 import * as MB from './vendor/mediabunny.min.mjs';
 import { RATE, cutAudio, zoomAt } from './dsp.js';
 import { drawText } from './text.js';
-import { drawBackdrop, outputSize, place } from './frame.js';
+import { drawBackdrop, outputSize, place, turned, turning } from './frame.js';
 
 export async function openVideo(file) {
   const input = new MB.Input({ source: new MB.BlobSource(file), formats: MB.ALL_FORMATS });
@@ -36,8 +36,9 @@ export async function readAudio(src, onProgress) {
   return (await ctx.startRendering()).getChannelData(0);
 }
 
-export async function exportVideo({ src, pcm, keep, plan, zoomStyle, focusY, short, shape, fill, move, text, target, signal, onProgress }) {
-  const { fps } = src, [w, h] = outputSize(src, short, shape, fill), at = place(src, shape, fill, move);
+export async function exportVideo({ src, pcm, keep, plan, zoomStyle, focusY, short, shape, fill, move, turn, text, target, signal, onProgress }) {
+  const { fps } = src, view = turned(src, turn);
+  const [w, h] = outputSize(view, short, shape, fill), at = place(view, shape, fill, move);
   const bare = at.w < 0.999 || at.h < 0.999;                               // the picture does not cover the frame
   const bitrate = Math.round(Math.min(50e6, Math.max(3e6, w * h * fps * 0.19)));
   if (!(await MB.canEncodeVideo('avc', { width: w, height: h, bitrate }))) throw new Error('This phone cannot save at this size. Choose 720p.');
@@ -71,8 +72,9 @@ export async function exportVideo({ src, pcm, keep, plan, zoomStyle, focusY, sho
       if (frame) {
         const z = zoomAt(plan, t, zoomStyle);
         ctx.setTransform(z, 0, 0, z, w * (1 - z) * 0.5, h * (1 - z) * focusY);
-        if (bare) drawBackdrop(ctx, w, h, (g, ...r) => frame.draw(g, ...r), src);
-        frame.draw(ctx, at.x * w, at.y * h, at.w * w, at.h * h);
+        const paint = turning((g, ...r) => frame.draw(g, ...r), turn);
+        if (bare) drawBackdrop(ctx, w, h, paint, view);
+        paint(ctx, at.x * w, at.y * h, at.w * w, at.h * h);
         ctx.setTransform(1, 0, 0, 1, 0, 0);                                // the text stays still while the picture zooms
         drawText(ctx, w, h, t, text);
         frame.close();

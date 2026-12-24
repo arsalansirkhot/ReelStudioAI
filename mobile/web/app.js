@@ -1,5 +1,5 @@
 import * as D from './dsp.js';
-import { drawBackdrop, outputSize, place, ratioOf } from './frame.js';
+import { drawBackdrop, outputSize, place, ratioOf, turned, turning } from './frame.js';
 import { FONTS, current, drawText, punchPlan, subtitlePlan, wordKey, wordsOf } from './text.js';
 import { Picture } from './picture.js';
 import { openVideo, readAudio, exportVideo, BufferTarget, StreamTarget } from './export.js';
@@ -33,16 +33,18 @@ function toast(msg) { $('toast').textContent = msg; $('toast').hidden = false; c
 // ---------------------------------------------------------------- the edit
 // All cuts are kept in the original video's seconds, so any choice can be changed later without redoing others.
 const HOME = { sub: { x: 0.5, y: 0.91 }, punch: { x: 0.5, y: 0.33 } };         // as in the sample video
+const usualSize = ({ width, height }) => (width > height ? 3.6 : 5.2);
 const defaults = () => ({
   clean: false, strength: 100, preset: 'Normal', ...D.CUT_PRESETS.Normal, offsetDb: -22,
   likeness: 0.7, accepted: [], manual: [], zoomMode: 'other', flips: [], zoomStyle: 'slow', amount: 15, focus: 35, size: 1080,
-  shape: 'original', fill: true, move: 50, script: { text: '', language: 'kokni', lines: [], takes: [] },
-  subs: true, subSize: 5.2, subCount: 4, subPlain: true, subAt: { ...HOME.sub },
+  turn: 0, shape: 'original', fill: true, move: 50, script: { text: '', language: 'kokni', lines: [], takes: [] },
+  subs: true, subSize: 0, subCount: 4, subPlain: true, subAt: { ...HOME.sub },
   chosen: [], punchSize: 16, punchAt: { ...HOME.punch }, punchPlaces: {}, punchEach: false,
 });
 let S = defaults(), V = null;                                              // S: choices, V: the loaded video
 let keep = [], plan = [], spans = [], repeats = [], text = null, history = [], markA = null;
 
+const view = () => turned(V, S.turn);                                      // the video's size as it is shown
 const same = (a, b) => Math.abs(a - b) < 0.3;
 const activeRepeats = () => repeats.filter((r) => S.accepted.some((k) => same(k, r.from)));
 const sound = () => (S.clean ? V.cleaned[S.strength] : { pcm: V.raw, db: V.db });
@@ -209,10 +211,15 @@ function keepBetween(from, to) {
 }
 /** Shapes the preview exactly like the saved video. */
 function layoutFrame() {
-  const stage = $('stage'), r = ratioOf(V, S.shape), w = Math.min(stage.clientWidth, stage.clientHeight * r);
+  const stage = $('stage'), r = ratioOf(view(), S.shape), w = Math.min(stage.clientWidth, stage.clientHeight * r);
   $('frame').style.width = `${w}px`; $('frame').style.height = `${w / r}px`;
-  const p = place(V, S.shape, S.fill, S.move / 100);
-  for (const { style: v } of [$('video'), $('video2')]) { v.left = `${p.x * 100}%`; v.top = `${p.y * 100}%`; v.width = `${p.w * 100}%`; v.height = `${p.h * 100}%`; }
+  const p = place(view(), S.shape, S.fill, S.move / 100);
+  for (const { style: v } of [$('video'), $('video2')]) {
+    const bw = p.w * w, bh = p.h * w / r, [vw, vh] = S.turn % 2 ? [bh, bw] : [bw, bh];
+    v.width = `${vw}px`; v.height = `${vh}px`;
+    v.left = `${p.x * w + (bw - vw) / 2}px`; v.top = `${p.y * w / r + (bh - vh) / 2}px`;
+    v.transform = S.turn ? `rotate(${S.turn * 90}deg)` : '';
+  }
   const bare = p.w < 0.999 || p.h < 0.999, c = $('back');
   if (c.hidden === bare) c.hidden = !bare;
   const o = $('text'), k = devicePixelRatio || 1;
@@ -292,7 +299,7 @@ function drawTextTab() {
 
 function drawBack() {
   const c = $('back'), v = picture.front;
-  if (!c.hidden && v.readyState >= 2) drawBackdrop(c.getContext('2d'), c.width, c.height, (g, ...r) => g.drawImage(v, ...r), V);
+  if (!c.hidden && v.readyState >= 2) drawBackdrop(c.getContext('2d'), c.width, c.height, turning((g, ...r) => g.drawImage(v, ...r), S.turn), view());
 }
 function drawWave() {
   if (!waveBase) return;
@@ -360,12 +367,12 @@ function draw() {
     })])));
 
   choose('ratio', S.shape); choose('fill', S.fill ? 1 : 0); $('move').value = S.move;
-  $('shape').textContent = S.shape === 'original' ? 'Shape: original' : `Shape: ${S.shape}`;
+  $('shape').textContent = S.shape === 'original' ? 'Shape' : `Shape ${S.shape}`;
   $('fitting').hidden = S.shape === 'original'; $('moveRow').hidden = !S.fill;
   drawScript(); drawTextTab(); layoutFrame();
 
   choose('size', S.size);
-  const [w, h] = outputSize(V, S.size, S.shape, S.fill);
+  const [w, h] = outputSize(view(), S.size, S.shape, S.fill);
   $('exportNote').textContent = `${w} × ${h}, ${V.fps} frames per second, ${clockText(total)} long. Keep the app open while it saves.`;
   drawWaveBase(); drawWave();
 }
@@ -441,7 +448,7 @@ async function load(file) {
     if (V) { URL.revokeObjectURL(V.url); V.input.dispose(); }
     V = { ...src, file, raw, db, lufs, peak, cleaned: {}, repeats: [], url: URL.createObjectURL(file) };
     S = defaults(); history = [];
-    if (V.width > V.height) S.subSize = 3.6;                               // the sample's size; tall videos need larger letters
+    S.subSize = usualSize(V);                               // the sample's size; tall videos need larger letters
     await Promise.all(FONTS.map((f) => document.fonts.load(f, 'Aaअ'))); markA = null; keep = []; P.pos = 0; P.original = false;
     $('start').hidden = true; $('editor').hidden = false; $('done').hidden = true;
     picture.open(V.url);
@@ -503,7 +510,7 @@ async function save() {
       }), { chunked: true, chunkSize: 4 << 20 });
     } else target = new BufferTarget();
     await exportVideo({
-      src: V, pcm: sound().pcm, keep, plan, zoomStyle: S.zoomStyle, focusY: S.focus / 100, short: S.size, shape: S.shape, fill: S.fill, move: S.move / 100, text, target, signal: stop.signal,
+      src: V, pcm: sound().pcm, keep, plan, zoomStyle: S.zoomStyle, focusY: S.focus / 100, short: S.size, shape: S.shape, fill: S.fill, move: S.move / 100, turn: S.turn, text, target, signal: stop.signal,
       onProgress: (p) => {
         const left = (performance.now() - started) / p * (1 - p) / 1000;
         $('busyMsg').textContent = `Saving your video… ${Math.round(p * 100)}%${p > 0.05 ? `, about ${left < 60 ? `${Math.ceil(left)} s` : `${Math.ceil(left / 60)} min`} left` : ''}`;
@@ -584,6 +591,11 @@ onChoice('punchEach', (v) => change((s) => { s.punchEach = v === '1'; }));
 $('resetPlaces').onclick = () => change((s) => { s.subAt = { ...HOME.sub }; s.punchAt = { ...HOME.punch }; s.punchPlaces = {}; });
 $('text').onpointerdown = startDrag; $('text').onpointermove = moveDrag;
 $('text').onpointerup = $('text').onpointercancel = endDrag;
+$('rotate').onclick = () => change((s) => {
+  const usual = s.subSize === usualSize(view());
+  s.turn = (s.turn + 1) % 4;
+  if (usual) s.subSize = usualSize(turned(V, s.turn));
+});
 $('shape').onclick = () => openTab('shape');
 onChoice('ratio', (v) => change((s) => { s.shape = v; }));
 onChoice('fill', (v) => change((s) => { s.fill = v === '1'; }));

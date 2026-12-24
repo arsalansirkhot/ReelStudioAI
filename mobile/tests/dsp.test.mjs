@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import * as D from '../web/dsp.js';
 import * as F from '../web/frame.js';
 import * as S from '../web/script.js';
+const turnedSize = F.turned({ width: 1920, height: 1080 }, 1);
+assert.deepEqual(turnedSize, { width: 1080, height: 1920 }); assert.deepEqual(F.outputSize(turnedSize, 720), [720, 1280]);
 const R = D.RATE, near = (a, b, e = 0.05) => assert.ok(Math.abs(a - b) <= e, `${a} vs ${b}`);
 const tone = (sec, amp, f = 300) => Float32Array.from({ length: sec * R }, (_, i) => amp * Math.sin(2 * Math.PI * f * i / R));
 const cat = (...p) => { const o = new Float32Array(p.reduce((s, x) => s + x.length, 0)); let k = 0; for (const x of p) { o.set(x, k); k += x.length; } return o; };

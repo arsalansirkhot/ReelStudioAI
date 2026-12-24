@@ -1,5 +1,16 @@
 // Where the picture sits in the chosen shape. The preview and the saved video both use this, so they match.
 export const SHAPES = { original: 0, '9:16': 9 / 16, '4:5': 4 / 5, '1:1': 1, '16:9': 16 / 9 };
+/** The video's size after turning it. turn: quarter turns clockwise, 0 to 3. */
+export const turned = (src, turn) => (turn % 2 ? { width: src.height, height: src.width } : { width: src.width, height: src.height });
+/** Makes draw(g, x, y, w, h) put the turned picture exactly into that box. */
+export const turning = (draw, turn) => (g, x, y, w, h) => {
+  const [a, b] = turn % 2 ? [h, w] : [w, h];
+  g.save();
+  g.translate(x + w / 2, y + h / 2); g.rotate(turn * Math.PI / 2);
+  draw(g, -a / 2, -b / 2, a, b);
+  g.restore();
+};
+
 export const ratioOf = (src, shape) => SHAPES[shape] || src.width / src.height;
 
 /** Picture position as parts of the frame: {x, y, w, h}. move (0 to 1) picks which side of the extra picture shows. */
