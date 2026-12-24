@@ -1,6 +1,7 @@
 // Reads the original file straight from the phone and writes the edited MP4. Nothing is uploaded.
 import * as MB from './vendor/mediabunny.min.mjs';
 import { RATE, cutAudio, zoomAt } from './dsp.js';
+import { drawBackdrop, outputSize, place } from './frame.js';
 
 export async function openVideo(file) {
   const input = new MB.Input({ source: new MB.BlobSource(file), formats: MB.ALL_FORMATS });
@@ -34,13 +35,9 @@ export async function readAudio(src, onProgress) {
   return (await ctx.startRendering()).getChannelData(0);
 }
 
-export function outputSize(src, short) {
-  const k = short ? Math.min(1, short / Math.min(src.width, src.height)) : 1, even = (v) => Math.round(v * k / 2) * 2;
-  return [even(src.width), even(src.height)];
-}
-
-export async function exportVideo({ src, pcm, keep, plan, ease, focusY, short, target, signal, onProgress }) {
-  const { fps } = src, [w, h] = outputSize(src, short);
+export async function exportVideo({ src, pcm, keep, plan, zoomStyle, focusY, short, shape, fill, move, target, signal, onProgress }) {
+  const { fps } = src, [w, h] = outputSize(src, short, shape, fill), at = place(src, shape, fill, move);
+  const bare = at.w < 0.999 || at.h < 0.999;                               // the picture does not cover the frame
   const bitrate = Math.round(Math.min(50e6, Math.max(3e6, w * h * fps * 0.19)));
   if (!(await MB.canEncodeVideo('avc', { width: w, height: h, bitrate }))) throw new Error('This phone cannot save at this size. Choose 720p.');
   if (!(await MB.canEncodeAudio('aac', { numberOfChannels: 2, sampleRate: RATE, bitrate: 192000 }))) {
@@ -71,8 +68,10 @@ export async function exportVideo({ src, pcm, keep, plan, ease, focusY, short, t
       const t = n / fps;
       if (t >= second) await addSound(second++);
       if (frame) {
-        const z = zoomAt(plan, t, ease), zw = w * z, zh = h * z;
-        frame.draw(ctx, (w - zw) * 0.5, (h - zh) * focusY, zw, zh);
+        const z = zoomAt(plan, t, zoomStyle);
+        ctx.setTransform(z, 0, 0, z, w * (1 - z) * 0.5, h * (1 - z) * focusY);
+        if (bare) drawBackdrop(ctx, w, h, (g, ...r) => frame.draw(g, ...r), src);
+        frame.draw(ctx, at.x * w, at.y * h, at.w * w, at.h * h);
         frame.close();
       }
       await pic.add(t, 1 / fps);

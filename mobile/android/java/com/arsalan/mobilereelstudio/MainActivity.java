@@ -82,7 +82,7 @@ public class MainActivity extends Activity {
         public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
             if (picker != null) picker.onReceiveValue(null);
             picker = callback;
-            Intent i = new Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE).setType("video/*");
+            Intent i = new Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE).setType(wanted(params));
             try {
                 startActivityForResult(i, PICK_VIDEO);
             } catch (ActivityNotFoundException e) {
@@ -91,6 +91,12 @@ public class MainActivity extends Activity {
             }
             return true;
         }
+    }
+
+    /** The page asks for a video, or for a text file when a script is opened. */
+    private static String wanted(WebChromeClient.FileChooserParams params) {
+        String[] types = params.getAcceptTypes();
+        return types.length > 0 && types[0].startsWith("text") ? "text/*" : "video/*";
     }
 
     private class Pages extends WebViewClient {

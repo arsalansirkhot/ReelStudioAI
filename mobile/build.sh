@@ -12,6 +12,7 @@ rm -rf build && mkdir -p build/{classes,assets/web} web/vendor
 cp node_modules/mediabunny/dist/bundles/mediabunny.min.mjs node_modules/@mediabunny/aac-encoder/dist/bundles/mediabunny-aac-encoder.min.mjs web/vendor/
 cp node_modules/@lofcz/deepfilternet-web/dist/index.js web/vendor/deepfilter.mjs
 cp node_modules/@lofcz/deepfilternet-web/dist/df_bg.wasm web/vendor/
+cp node_modules/@echogarden/espeak-ng-emscripten/{espeak-ng.js,espeak-ng.data} web/vendor/
 node tests/dsp.test.mjs
 cp -r web/. build/assets/web/
 javac --release 8 -Xlint:-options -cp "$JAR" -d build/classes $(find android/java -name '*.java')

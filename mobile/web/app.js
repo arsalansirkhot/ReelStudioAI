@@ -1,5 +1,6 @@
 import * as D from './dsp.js';
-import { openVideo, readAudio, exportVideo, outputSize, BufferTarget, StreamTarget } from './export.js';
+import { drawBackdrop, outputSize, place, ratioOf } from './frame.js';
+import { openVideo, readAudio, exportVideo, BufferTarget, StreamTarget } from './export.js';
 
 const $ = (id) => document.getElementById(id);
 const phone = window.Phone;                                                // the Android side; absent in a browser
@@ -31,14 +32,39 @@ function toast(msg) { $('toast').textContent = msg; $('toast').hidden = false; c
 // All cuts are kept in the original video's seconds, so any choice can be changed later without redoing others.
 const defaults = () => ({
   clean: false, strength: 100, preset: 'Normal', ...D.CUT_PRESETS.Normal, offsetDb: -22,
-  likeness: 0.7, accepted: [], manual: [], zoomMode: 'other', flips: [], ease: 0.4, amount: 15, focus: 35, size: 1080,
+  likeness: 0.7, accepted: [], manual: [], zoomMode: 'other', flips: [], zoomStyle: 'slow', amount: 15, focus: 35, size: 1080,
+  shape: 'original', fill: true, move: 50, script: { text: '', language: 'kokni', lines: [], takes: [] },
 });
 let S = defaults(), V = null;                                              // S: choices, V: the loaded video
-let keep = [], plan = [], spans = [], history = [], markA = null;
+let keep = [], plan = [], spans = [], repeats = [], history = [], markA = null;
 
 const same = (a, b) => Math.abs(a - b) < 0.3;
-const activeRepeats = () => V.repeats.filter((r) => S.accepted.some((k) => same(k, r.from)));
+const activeRepeats = () => repeats.filter((r) => S.accepted.some((k) => same(k, r.from)));
 const sound = () => (S.clean ? V.cleaned[S.strength] : { pcm: V.raw, db: V.db });
+
+/** Suggested cuts: lines of the script said more than once, then repeats found by sound that those do not cover. */
+function suggestions() {
+  const { takes, lines } = S.script, out = [];
+  takes.forEach((t, i) => {
+    const j = takes.findLastIndex((u) => u.line === t.line);
+    if (j <= i || takes[j].part < 0.6) return;                             // the take that stays must be a full one
+    const next = takes[i + 1];
+    out.push({ from: Math.max(0, t.from - 0.06), to: next.from - t.to < 0.5 ? next.from - 0.06 : t.to + 0.08, nextFrom: takes[j].from - 0.06, nextTo: takes[j].to + 0.1, text: lines[t.line] });
+  });
+  for (const r of V.repeats) if (!out.some((s) => r.from < s.to && s.from < r.to)) out.push(r);
+  return out.sort((a, b) => a.from - b.from);
+}
+
+/** Sentences to zoom on: the script's when it is matched, else guessed from the pauses. */
+function findSpans() {
+  if (!S.script.takes.length) return D.sentenceSpans(keep).map(([from, to]) => ({ from, to }));
+  const out = S.script.takes.map((t) => ({ from: D.srcToOut(t.from, keep), to: D.srcToOut(t.to, keep), text: S.script.lines[t.line] })).filter((s) => s.to - s.from > 0.3);
+  out.forEach((s, i) => {                                                  // run up to the next sentence, so the zoom lasts the full one
+    const end = out[i + 1]?.from ?? D.totalOf(keep);
+    if (Math.abs(end - s.to) < 0.6) s.to = end;
+  });
+  return out;
+}
 
 function change(fn, { undo = true } = {}) {
   if (undo) { history.push(structuredClone(S)); if (history.length > 50) history.shift(); }
@@ -49,14 +75,15 @@ function refresh() {
   const at = D.outToSrc(P.pos, keep);
   const db = sound()?.db || V.db;
   const speech = S.preset === 'Off' ? [[0, V.duration]] : D.computeKeep(db, V.duration, S);
+  repeats = suggestions();
   const cuts = [...activeRepeats().map((r) => [r.from, r.to]), ...S.manual];
   keep = D.snapKeep(D.subtract(speech, cuts), V.fps, V.duration);
   V.speechParts = speech;
-  spans = D.sentenceSpans(keep).map(([from, to], i) => {
+  spans = findSpans().map(({ from, to, text }, i) => {
     const key = D.outToSrc((from + to) / 2, keep);
     let on = S.zoomMode === 'all' || (S.zoomMode === 'other' && i % 2 === 1);
     if (S.flips.some((k) => D.srcToOut(k, keep) >= from && D.srcToOut(k, keep) < to)) on = !on;
-    return { from, to, key, on };
+    return { from, to, text, key, on };
   });
   plan = spans.filter((s) => s.on).map((s) => ({ from: s.from, to: s.to, amount: S.amount / 100 }));
   P.load(D.srcToOut(at, keep));
@@ -122,9 +149,10 @@ const P = {
   show(exact) {
     const v = $('video'), want = D.outToSrc(this.pos, this.parts), off = Math.abs(v.currentTime - want), t = performance.now();
     if (exact ? off > 0.01 : off > 0.12 && !v.seeking && t - this.lastSeek > 200) { v.currentTime = want; this.lastSeek = t; }
-    const z = this.only ? 1 : D.zoomAt(plan, this.pos, S.ease);
-    v.style.transformOrigin = `50% ${S.focus}%`;
-    v.style.transform = z === 1 ? '' : `scale(${z})`;
+    const z = this.only ? 1 : D.zoomAt(plan, this.pos, S.zoomStyle), pic = $('pic');
+    pic.style.transformOrigin = `50% ${S.focus}%`;
+    pic.style.transform = z === 1 ? '' : `scale(${z})`;
+    drawBack();
     $('now').textContent = clockText(this.pos);
     drawWave();
   },
@@ -134,6 +162,7 @@ const P = {
 // ---------------------------------------------------------------- drawing
 let waveBase = null;
 function drawWaveBase() {
+  if (!$('wave').clientWidth) return;                                      // hidden while typing
   const c = $('wave'), k = devicePixelRatio || 1, w = c.width = Math.round(c.clientWidth * k), h = c.height = Math.round(c.clientHeight * k);
   waveBase = new OffscreenCanvas(w, h);
   const g = waveBase.getContext('2d'), db = sound()?.db || V.db, x = (t) => t / V.duration * w;
@@ -159,6 +188,21 @@ function keepBetween(from, to) {
   for (const [a, b] of keep) { const s = Math.max(from, o), e = Math.min(to, o + b - a); if (e > s) out.push([a + s - o, a + e - o]); o += b - a; }
   return out;
 }
+/** Shapes the preview exactly like the saved video. */
+function layoutFrame() {
+  const stage = $('stage'), r = ratioOf(V, S.shape), w = Math.min(stage.clientWidth, stage.clientHeight * r), v = $('video').style;
+  $('frame').style.width = `${w}px`; $('frame').style.height = `${w / r}px`;
+  const p = place(V, S.shape, S.fill, S.move / 100);
+  v.left = `${p.x * 100}%`; v.top = `${p.y * 100}%`; v.width = `${p.w * 100}%`; v.height = `${p.h * 100}%`;
+  const bare = p.w < 0.999 || p.h < 0.999, c = $('back');
+  if (c.hidden === bare) c.hidden = !bare;
+  c.width = 270; c.height = Math.round(270 / r);
+  drawBack();
+}
+function drawBack() {
+  const c = $('back'), v = $('video');
+  if (!c.hidden && v.readyState >= 2) drawBackdrop(c.getContext('2d'), c.width, c.height, (g, ...r) => g.drawImage(v, ...r), V);
+}
 function drawWave() {
   if (!waveBase) return;
   const c = $('wave'), g = c.getContext('2d'), k = devicePixelRatio || 1;
@@ -177,10 +221,10 @@ function row(text, small, ...buttons) {
 const choose = (id, v) => { for (const b of $(id).children) { b.setAttribute('role', 'radio'); b.setAttribute('aria-checked', String(b.dataset.v === String(v))); } };
 
 /** Plays the earlier take and then the later one, as they were recorded. */
-function hear(...t) {
+function hear(...t) {                                                      // from, to, and a second from, to
   P.stop();
   P.back = D.srcToOut(t[0], keep);
-  P.only = D.joinRanges([[t[0], t[1]], [t[2], Math.min(V.duration, t[3])]]); P.buf = null; P.pos = 0;
+  P.only = D.joinRanges([[t[0], t[1]], [t[2] ?? 0, t[3] ?? 0]].map(([a, b]) => [Math.max(0, a), Math.min(V.duration, b)])); P.buf = null; P.pos = 0;
   P.start();
 }
 
@@ -198,14 +242,14 @@ function draw() {
   $('pauseNote').textContent = S.preset === 'Off' ? 'Pauses are kept.' : `${cut.toFixed(1)} s of pauses removed. If soft words get cut, move Quiet speech to the left.`;
 
   choose('sens', S.likeness);
-  const n = V.repeats.length;
+  const n = repeats.length;
   $('repeatNote').textContent = V.repeatsBusy ? 'Looking for repeats…' : n
-    ? `${n} likely ${n === 1 ? 'repeat' : 'repeats'} found by sound. Press Hear to play both takes. Cut removes the earlier one and keeps the last.`
+    ? `${n} likely ${n === 1 ? 'repeat' : 'repeats'} found. Press Hear to play both takes. Cut removes the earlier one and keeps the last.`
     : 'No repeats found. Try Find more, or cut a part yourself below.';
   $('cutAll').hidden = n < 2 || activeRepeats().length === n;
-  $('repeatList').replaceChildren(...V.repeats.map((r) => {
+  $('repeatList').replaceChildren(...repeats.map((r) => {
     const on = S.accepted.some((k) => same(k, r.from));
-    return row(`${clockText(r.from)} to ${clockText(r.to)}`, `${(r.to - r.from).toFixed(1)} s, ${on ? 'cut' : 'not cut'}`,
+    return row(r.text || `${clockText(r.from)} to ${clockText(r.to)}`, `${r.text ? `At ${clockText(r.from)}, ` : ''}${(r.to - r.from).toFixed(1)} s, ${on ? 'cut' : 'not cut'}`,
       ['Hear', '', () => hear(r.from, r.to, r.nextFrom, r.nextTo)],
       [on ? 'Restore' : 'Cut', on ? '' : 'off', () => change((s) => { s.accepted = on ? s.accepted.filter((k) => !same(k, r.from)) : [...s.accepted, r.from]; })]);
   }));
@@ -214,20 +258,72 @@ function draw() {
   $('manualList').replaceChildren(...S.manual.map((m, i) => row(`${clockText(m[0])} to ${clockText(m[1])}`, 'cut by you',
     ['Restore', '', () => change((s) => { s.manual.splice(i, 1); })])));
 
-  choose('zoomMode', S.zoomMode); choose('zoomStyle', S.ease);
+  choose('zoomMode', S.zoomMode); choose('zoomStyle', S.zoomStyle);
   $('amount').value = S.amount; $('amountV').textContent = `${S.amount}%`;
   $('focus').value = S.focus; $('focusV').textContent = S.focus <= 25 ? 'top' : S.focus >= 75 ? 'bottom' : S.focus < 45 ? 'face' : 'middle';
-  $('sentenceList').replaceChildren(...spans.map((s, i) => row(`${i + 1}. ${clockText(s.from)} to ${clockText(s.to)}`, s.on ? `zooms ${S.amount}%` : 'no zoom',
+  $('sentenceList').replaceChildren(...spans.map((s, i) => row(s.text || `${i + 1}. ${clockText(s.from)} to ${clockText(s.to)}`, `${s.text ? `${clockText(s.from)} to ${clockText(s.to)}, ` : ''}${s.on ? `zooms ${S.amount}%` : 'no zoom'}`,
     ['Play', '', () => { P.stop(); P.pos = s.from; P.start(s.to); }],
     [s.on ? 'Zoom on' : 'Zoom off', s.on ? 'on' : '', () => change((c) => {
       const mine = (k) => { const o = D.srcToOut(k, keep); return o >= s.from && o < s.to; };
       c.flips = c.flips.some(mine) ? c.flips.filter((k) => !mine(k)) : [...c.flips, s.key];
     })])));
 
+  choose('ratio', S.shape); choose('fill', S.fill ? 1 : 0); $('move').value = S.move;
+  $('shape').textContent = S.shape === 'original' ? 'Shape: original' : `Shape: ${S.shape}`;
+  $('fitting').hidden = S.shape === 'original'; $('moveRow').hidden = !S.fill;
+  drawScript(); layoutFrame();
+
   choose('size', S.size);
-  const [w, h] = outputSize(V, S.size);
+  const [w, h] = outputSize(V, S.size, S.shape, S.fill);
   $('exportNote').textContent = `${w} × ${h}, ${V.fps} frames per second, ${clockText(total)} long. Keep the app open while it saves.`;
   drawWaveBase(); drawWave();
+}
+
+function drawScript() {
+  const { text, language, lines, takes } = S.script, box = $('scriptText');
+  choose('language', language);
+  if (document.activeElement !== box) box.value = text;
+  const heard = new Set(takes.map((t) => t.line)), missing = lines.length - heard.size;
+  $('scriptNote').textContent = !takes.length
+    ? 'The app finds each sentence of your script in the video. It then suggests cutting earlier takes, and zooms on real sentences. The script is not shown on the video.'
+    : `${heard.size} of ${lines.length} sentences found.${missing ? ' The ones not found may have been left out or said differently.' : ''} Press Play to check. If a sentence starts at the wrong place, go to where it starts and press Starts here.`;
+  $('scriptMatch').textContent = takes.length ? 'Match again' : 'Match to video';
+  const rows = [];
+  lines.forEach((l, k) => {
+    if (!heard.has(k)) return rows.push([k, row(l, 'not found in the video')]);
+    takes.forEach((t, i) => {
+      if (t.line !== k) return;
+      const count = takes.filter((u) => u.line === k).length;
+      rows.push([k, row(l, `${clockText(D.srcToOut(t.from, keep))}${count > 1 ? `, take ${takes.slice(0, i + 1).filter((u) => u.line === k).length} of ${count}` : ''}`,
+        ['Play', '', () => hear(t.from - 0.06, t.to + 0.1)],
+        ['Starts here', '', () => {
+          const at = D.outToSrc(P.pos, keep);
+          if (at >= t.to - 0.2 || (i && at <= takes[i - 1].from + 0.2)) return toast('Go to where this sentence starts first, between the sentences around it.');
+          change((s) => { const all = s.script.takes; all[i].from = at; if (i && all[i - 1].to > at) all[i - 1].to = at; });
+        }])]);
+    });
+  });
+  $('scriptList').replaceChildren(...rows.map((r) => r[1]));
+}
+
+async function matchScript() {
+  $('scriptText').blur();
+  const { text, language } = S.script;
+  if (!text.trim()) return toast('Paste your script or open a .txt file first.');
+  P.stop(); phone?.awake(true); busy('Matching your script to the video…');
+  try {
+    const { lines, takes } = await run('match', { ...sound(), text, language }, tick);
+    change((s) => { s.script = { text, language, lines, takes }; });
+    if (!takes.length) toast('No sentence of the script was found in this video.');
+  } catch (e) { console.error(e); toast(`The script could not be matched: ${e.message}`); }
+  finally { busy(); phone?.awake(false); }
+}
+
+/** Reads a .txt file, also the UTF-16 kind that Windows Notepad can save. */
+async function readText(file) {
+  const b = new Uint8Array(await file.arrayBuffer());
+  const kind = b[0] === 0xff && b[1] === 0xfe ? 'utf-16le' : b[0] === 0xfe && b[1] === 0xff ? 'utf-16be' : 'utf-8';
+  return new TextDecoder(kind).decode(b);
 }
 
 // ---------------------------------------------------------------- opening a video
@@ -249,7 +345,6 @@ async function load(file) {
     S = defaults(); history = []; markA = null; keep = []; P.pos = 0; P.original = false;
     $('start').hidden = true; $('editor').hidden = false; $('done').hidden = true;
     $('video').src = V.url;
-    $('frame').style.aspectRatio = `${V.width} / ${V.height}`;
     openTab('noise');
     refresh();
     busy();
@@ -308,7 +403,7 @@ async function save() {
       }), { chunked: true, chunkSize: 4 << 20 });
     } else target = new BufferTarget();
     await exportVideo({
-      src: V, pcm: sound().pcm, keep, plan, ease: S.ease, focusY: S.focus / 100, short: S.size, target, signal: stop.signal,
+      src: V, pcm: sound().pcm, keep, plan, zoomStyle: S.zoomStyle, focusY: S.focus / 100, short: S.size, shape: S.shape, fill: S.fill, move: S.move / 100, target, signal: stop.signal,
       onProgress: (p) => {
         const left = (performance.now() - started) / p * (1 - p) / 1000;
         $('busyMsg').textContent = `Saving your video… ${Math.round(p * 100)}%${p > 0.05 ? `, about ${left < 60 ? `${Math.ceil(left)} s` : `${Math.ceil(left / 60)} min`} left` : ''}`;
@@ -369,7 +464,7 @@ onSlide('minSilence', (s, v) => { s.minSilence = v; s.preset = 'Custom'; });
 onSlide('pad', (s, v) => { s.pad = v; s.preset = 'Custom'; });
 onSlide('offset', (s, v) => { s.offsetDb = v; });
 onChoice('sens', (v) => { change((s) => { s.likeness = Number(v); }); lookForRepeats(); });
-$('cutAll').onclick = () => change((s) => { s.accepted = V.repeats.map((r) => r.from); });
+$('cutAll').onclick = () => change((s) => { s.accepted = repeats.map((r) => r.from); });
 $('markA').onclick = () => { markA = D.outToSrc(P.pos, keep); draw(); };
 $('markB').onclick = () => {
   const b = D.outToSrc(P.pos, keep), r = [Math.min(markA, b), Math.max(markA, b)];
@@ -377,19 +472,42 @@ $('markB').onclick = () => {
   markA = null; P.stop(); change((s) => { s.manual.push(r); });
 };
 onChoice('zoomMode', (v) => change((s) => { s.zoomMode = v; s.flips = []; }));
-onChoice('zoomStyle', (v) => change((s) => { s.ease = Number(v); }));
+onChoice('zoomStyle', (v) => change((s) => { s.zoomStyle = v; }));
 onSlide('amount', (s, v) => { s.amount = v; });
 onSlide('focus', (s, v) => { s.focus = v; });
 onChoice('size', (v) => change((s) => { s.size = Number(v); }));
+$('shape').onclick = () => openTab('shape');
+onChoice('ratio', (v) => change((s) => { s.shape = v; }));
+onChoice('fill', (v) => change((s) => { s.fill = v === '1'; }));
+onSlide('move', (s, v) => { s.move = v; });
+onChoice('language', (v) => change((s) => { s.script.language = v; }));
+let typing;
+$('scriptText').onfocus = () => { clearTimeout(typing); document.body.classList.add('typing'); };
+// The video comes back a moment later, so the button being tapped does not move away under the finger.
+$('scriptText').onblur = () => { typing = setTimeout(() => document.body.classList.remove('typing'), 300); };
+$('scriptText').oninput = () => { S.script.text = $('scriptText').value; };
+$('scriptOpen').onclick = () => $('textFile').click();
+$('textFile').onchange = async () => {
+  const f = $('textFile').files[0]; $('textFile').value = '';
+  if (!f) return;
+  if (f.size > 200000) return toast('This file is too large for a script. Choose a plain .txt file.');
+  const text = await readText(f);
+  change((s) => { s.script.text = text; });
+  matchScript();
+};
+$('scriptMatch').onclick = matchScript;
+$('video').addEventListener('seeked', () => { if (!P.playing) drawBack(); });
+$('video').addEventListener('loadeddata', drawBack);
 $('export').onclick = save;
 $('share').onclick = () => phone?.share();
 const scrub = (e) => { const r = $('wave').getBoundingClientRect(); P.seek(D.srcToOut(Math.min(0.999, Math.max(0, (e.clientX - r.left) / r.width)) * V.duration, keep)); };
 $('wave').onpointerdown = (e) => { $('wave').setPointerCapture(e.pointerId); scrub(e); };
 $('wave').onpointermove = (e) => { if (e.buttons) scrub(e); };
-window.addEventListener('resize', () => { if (V) { drawWaveBase(); drawWave(); } });
+new ResizeObserver(() => { if (V) { layoutFrame(); drawWaveBase(); drawWave(); } }).observe($('stage'));
 document.addEventListener('visibilitychange', () => { if (document.hidden && P.playing) { P.stop(); P.show(true); } });
 /** Android's Back button: true means the app dealt with it. */
 window.onBack = () => {
+  if (document.body.classList.contains('typing')) { $('scriptText').blur(); return true; }
   if (!$('busy').hidden) { if (!$('busyCancel').hidden) $('busyCancel').click(); return true; }
   if (P.playing) { P.stop(); return true; }
   return false;

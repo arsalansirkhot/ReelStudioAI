@@ -1,6 +1,8 @@
 // node mobile/tests/dsp.test.mjs
 import assert from 'node:assert/strict';
 import * as D from '../web/dsp.js';
+import * as F from '../web/frame.js';
+import * as S from '../web/script.js';
 const R = D.RATE, near = (a, b, e = 0.05) => assert.ok(Math.abs(a - b) <= e, `${a} vs ${b}`);
 const tone = (sec, amp, f = 300) => Float32Array.from({ length: sec * R }, (_, i) => amp * Math.sin(2 * Math.PI * f * i / R));
 const cat = (...p) => { const o = new Float32Array(p.reduce((s, x) => s + x.length, 0)); let k = 0; for (const x of p) { o.set(x, k); k += x.length; } return o; };
@@ -16,7 +18,14 @@ assert.deepEqual(D.subtract([[0, 10]], [[2, 3], [9, 12]]), [[0, 2], [3, 9]]);
 assert.equal(D.sentenceSpans([[0, 3], [3.3, 5], [7, 10]]).length, 2);
 assert.equal(D.sentenceSpans([[0, 6], [6.3, 12], [12.5, 18]]).length, 3);
 const plan = [{ from: 1, to: 3, amount: 0.2 }];
-assert.equal(D.zoomAt(plan, 0.5, 0.4), 1); near(D.zoomAt(plan, 2, 0.4), 1.2, 1e-9); near(D.zoomAt(plan, 1, 0.4), 1, 1e-9); near(D.zoomAt(plan, 1, 0), 1.2, 1e-9);
+assert.equal(D.zoomAt(plan, 0.5, 'slow'), 1); near(D.zoomAt(plan, 2, 'smooth'), 1.2, 1e-9); near(D.zoomAt(plan, 1, 'smooth'), 1, 1e-9); near(D.zoomAt(plan, 1, 'instant'), 1.2, 1e-9);
+near(D.zoomAt(plan, 1, 'slow'), 1, 1e-9); near(D.zoomAt(plan, 2, 'slow'), 1.1, 1e-9); near(D.zoomAt(plan, 2.9999, 'slow'), 1.2, 1e-3);
 near(D.loudness(tone(5, 0.1, 997)), -20, 0.2);           // BS.1770: a stereo 997 Hz sine at -20 dBFS peak reads -20 LUFS
 near(D.loudness(D.finishVoice(tone(5, 0.02))), -14, 0.5);
+assert.deepEqual(S.sentences('Hello there. How are you?\n\n1.\nयहाँ खाना अच्छा है। चलो जाते हैं'), ['Hello there.', 'How are you?', '1.', 'यहाँ खाना अच्छा है।', 'चलो जाते हैं']);
+assert.equal(S.toDevanagari('khana accha hai, bhai'), 'खना अच्छा है, भै');
+for (const shape of ['9:16', '4:5', '1:1', '16:9']) for (const fill of [true, false]) {
+  const src = { width: 1080, height: 1920 }, [w, h] = F.outputSize(src, 1080, shape, fill), p = F.place(src, shape, fill, 0.5);
+  near(w / h, F.SHAPES[shape], 0.01); near((p.w * w) / (p.h * h), 1080 / 1920, 0.01);   // right shape, picture not stretched
+}
 console.log('ok');

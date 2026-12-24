@@ -22,7 +22,7 @@
     <span id="length"></span>
     <button id="undo" class="quiet" disabled>Undo</button>
   </header>
-  <div id="stage"><div id="frame"><video id="video" playsinline muted></video></div><button id="play" aria-label="Play">Play</button></div>
+  <div id="stage"><div id="frame"><div id="pic"><canvas id="back" hidden></canvas><video id="video" playsinline muted></video></div></div><button id="shape">Shape</button><button id="play">Play</button></div>
   <canvas id="wave" aria-label="Sound of the whole video. Tap to move."></canvas>
   <div id="clock"><span id="now">0:00.0</span><span id="hint">Tap the sound strip to move</span></div>
 
@@ -34,6 +34,28 @@
       </div>
       <p class="note">Full removes the most. Natural keeps a little room sound. Both even out the volume.</p>
       <button id="compare" class="wide" disabled>Listen to the original sound</button>
+    </section>
+    <section data-tab="shape" hidden>
+      <h2>Shape of the video</h2>
+      <div class="choices" id="ratio" role="radiogroup" aria-label="Shape of the video">
+        <button data-v="original">Original</button><button data-v="9:16">9:16</button><button data-v="4:5">4:5</button><button data-v="1:1">1:1</button><button data-v="16:9">16:9</button>
+      </div>
+      <p class="note">You see this shape above, and the video is saved in it.</p>
+      <div id="fitting">
+        <div class="choices" id="fill" role="radiogroup" aria-label="How the picture fits">
+          <button data-v="1">Fill, crop edges</button><button data-v="0">Show all, blurred edges</button>
+        </div>
+        <label class="slide" id="moveRow"><span>Move the picture</span><input type="range" id="move" min="0" max="100" step="1"></label>
+      </div>
+    </section>
+    <section data-tab="script" hidden>
+      <div class="choices" id="language" role="radiogroup" aria-label="Language of the script">
+        <button data-v="kokni">Kokni</button><button data-v="hindi">Hindi</button><button data-v="english">English</button>
+      </div>
+      <textarea id="scriptText" rows="7" aria-label="Your script" placeholder="Paste or type your script here. One sentence on each line works best. Hindi or English letters are both fine."></textarea>
+      <div class="pair"><button id="scriptOpen">Open .txt file</button><button id="scriptMatch" class="go">Match to video</button></div>
+      <p class="note" id="scriptNote" role="status"></p>
+      <ul id="scriptList"></ul>
     </section>
     <section data-tab="pauses" hidden>
       <div class="choices" id="preset" role="radiogroup" aria-label="Pause removal">
@@ -61,7 +83,7 @@
         <button data-v="none">None</button><button data-v="other">Every other</button><button data-v="all">Every one</button>
       </div>
       <div class="choices" id="zoomStyle" role="radiogroup" aria-label="Zoom style">
-        <button data-v="0.4">Smooth</button><button data-v="0">Instant</button>
+        <button data-v="slow">Slow, whole sentence</button><button data-v="smooth">In and out</button><button data-v="instant">Instant</button>
       </div>
       <label class="slide"><span>Zoom amount <b id="amountV"></b></span><input type="range" id="amount" min="5" max="50" step="1"></label>
       <label class="slide"><span>Zoom towards <b id="focusV"></b></span><input type="range" id="focus" min="0" max="100" step="5"></label>
@@ -78,7 +100,7 @@
     </section>
   </div>
   <nav id="tabs">
-    <button data-tab="noise">Noise</button><button data-tab="pauses">Pauses</button><button data-tab="repeats">Repeats</button><button data-tab="zoom">Zoom</button><button data-tab="export">Save</button>
+    <button data-tab="noise">Noise</button><button data-tab="script">Script</button><button data-tab="pauses">Pauses</button><button data-tab="repeats">Repeats</button><button data-tab="zoom">Zoom</button><button data-tab="export">Save</button>
   </nav>
 </main>
 
@@ -87,6 +109,7 @@
 </div></div>
 <div id="toast" role="status" hidden></div>
 <input type="file" id="file" accept="video/*" hidden>
+<input type="file" id="textFile" accept="text/plain,.txt" hidden>
 <script type="module" src="app.js"></script>
 </body>
 </html>

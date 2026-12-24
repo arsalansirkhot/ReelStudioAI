@@ -134,12 +134,16 @@ export function sentenceSpans(keep, pause = 0.75, maxLen = 9) {
   return out;
 }
 
-/** Zoom factor at time t. plan: [{from, to, amount}], ease in seconds (0 = instant punch-in). */
-export function zoomAt(plan, t, ease) {
+/**
+ * Zoom factor at time t. plan: [{from, to, amount}]. slow: moves in steadily for the whole sentence;
+ * smooth: in at the start and out at the end; instant: already zoomed from the first frame.
+ */
+export function zoomAt(plan, t, style) {
   for (const z of plan) {
     if (t < z.from || t >= z.to) continue;
-    if (!ease) return 1 + z.amount;
-    const r = Math.min(ease, (z.to - z.from) / 2);
+    if (style === 'instant') return 1 + z.amount;
+    if (style === 'slow') return 1 + z.amount * (t - z.from) / (z.to - z.from);
+    const r = Math.min(0.4, (z.to - z.from) / 2);
     return 1 + z.amount * smooth((t - z.from) / r) * (1 - smooth((t - (z.to - r)) / r));
   }
   return 1;
@@ -166,10 +170,11 @@ function fft(re, im) {
   }
 }
 
-const NM = 12, NC = 24, HOP = 0.02;
+export const NC = 24;
+const NM = 12, HOP = 0.02;
 
 /** Voice-shape features (MFCC 1-12 and how they change) every 20 ms, only for the given speech frames. */
-function features(pcm, frames) {
+export function features(pcm, frames) {
   const N = 512, step = 3, hop = Math.round(RATE * HOP), win = 400;       // 16 kHz, 25 ms window
   const hann = Float32Array.from({ length: win }, (_, i) => 0.5 - 0.5 * Math.cos(2 * Math.PI * i / (win - 1)));
   const mel = (f) => 2595 * Math.log10(1 + f / 700), inv = (m) => 700 * (10 ** (m / 2595) - 1);

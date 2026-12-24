@@ -1,7 +1,16 @@
 import { levels, findRepeats, denoise, finishVoice, loudness } from './dsp.js';
+import { createVoice, matchScript, readAloud, sentences } from './script.js';
 import { DeepFilter } from './vendor/deepfilter.mjs';
 
+let voice;
 const jobs = {
+  async match({ pcm, db, text, language }, tick) {
+    const lines = sentences(text);
+    if (!lines.length) throw new Error('The script has no words yet.');
+    voice ??= await createVoice(async () => (await import('./vendor/espeak-ng.js')).default());
+    const takes = matchScript(pcm, db, readAloud(lines, language, voice), tick);
+    return { lines, takes };
+  },
   analyse: ({ pcm }) => ({ db: levels(pcm), lufs: loudness(pcm) }),
   repeats: ({ pcm, db, limit }, tick) => findRepeats(pcm, db, { limit, onProgress: tick }),
   async clean({ pcm, limit }, tick) {
