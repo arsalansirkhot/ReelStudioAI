@@ -106,3 +106,25 @@ console.log('cleaning ok');
   heardAll.forEach((w, k) => assert.ok(w.to > w.from && (!k || w.from >= heardAll[k - 1].to - 0.05)));
 }
 console.log('transcript ok');
+{
+  const M = await import('../web/music.js'), H = await import('../web/hook.js');
+  // Voice for 3 s, a 3 s pause, voice again, then 2 s of outro
+  const voice = cat(tone(3, 0.2, 400), tone(3, 0), tone(3, 0.2, 400)), song = () => M.evenOut([tone(4, 0.5, 700), tone(4, 0.5, 700)]);
+  const rms = (a, from, to) => D.loudness(a.slice(from * R, to * R)), only = (out) => out.map((v, i) => v - (voice[i] || 0));
+  for (const [level, under] of Object.entries(M.LEVELS)) {
+    const [l] = M.mix(voice, 12, { sides: song(), level, repeat: true }, null), bed = only(l);
+    assert.equal(l.length, 12 * R);
+    near(rms(voice, 0, 9) - rms(bed, 0.8, 2.4), under, 1.5); near(rms(bed, 4, 5.4) - rms(bed, 0.8, 2.4), 7, 0.8);     // under the voice; up in the pause
+    near(rms(bed, 10, 11.2) - rms(bed, 0.8, 2.4), 7, 0.8); assert.ok(Math.abs(bed[bed.length - 1]) < 0.001);           // and on the outro, with a soft end
+  }
+  assert.ok(Math.max(...only(M.mix(voice, 9, { sides: song(), level: 'soft', repeat: false }, null)[0]).slice(4.1 * R, 6 * R)) < 1e-6);   // not repeated
+  const plain = M.mix(voice, 9, null, null); assert.deepEqual(plain[0], voice); assert.equal(plain[0], plain[1]);
+  const alone = M.mix(tone(5, 0), 5, { sides: song(), level: 'soft', repeat: true }, null)[0]; near(D.loudness(alone), -16, 1);
+  const loud = M.mix(tone(1, 0.97), 1, null, { pcm: M.hookSound('shutter'), at: 0.1, volume: 1 })[0]; assert.ok(loud.every((v) => Math.abs(v) <= 0.9801));
+  const said = 'asa zala ki mi gavat gelo hoto tevha'.split(' ').map((text, k) => ({ text, from: 0.2 + k * 0.3, at: 5.2 + k * 0.3, group: 0 }));
+  const phrases = H.introPhrases(said, 2.5, { '5.20': 'ek' });
+  assert.deepEqual(phrases.map((p) => p.text), ['ek', 'mi gavat gelo', 'hoto tevha']); assert.equal(phrases[0].from, 0); assert.equal(phrases.at(-1).to, 2.5);
+  assert.equal(H.typedPhrases('one two three four', 2).map((p) => p.text).join(' '), 'one two three four'); assert.deepEqual(H.typedPhrases('', 2), []);
+  assert.equal(H.brightAt({ style: 'flash', speed: 1 }, 0), 0); assert.equal(H.brightAt({ style: 'flash', speed: 1 }, 0.3), 1);
+}
+console.log('hook, outro and music ok');

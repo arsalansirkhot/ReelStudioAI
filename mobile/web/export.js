@@ -1,7 +1,9 @@
 // Reads the original file straight from the phone and writes the edited MP4. Nothing is uploaded.
 import * as MB from './vendor/mediabunny.min.mjs';
-import { RATE, cutAudio, toMono, zoomAt } from './dsp.js';
+import { RATE, toMono, zoomAt } from './dsp.js';
 import { drawText } from './text.js';
+import { evenOut } from './music.js';
+import { brightAt, drawHook, drawOutro, hookLength } from './hook.js';
 import { drawBackdrop, outputSize, place, turned, turning } from './frame.js';
 
 export async function openVideo(file) {
@@ -31,11 +33,37 @@ export async function readAudio(src, onProgress) {
   }
   const pcm = sides[1] ? toMono(sides[0], sides[1]) : sides[0];
   if (rate === RATE) return pcm;
-  const ctx = new OfflineAudioContext(1, Math.ceil(src.duration * RATE), RATE), node = ctx.createBufferSource();
-  const buf = ctx.createBuffer(1, pcm.length, rate);
-  buf.copyToChannel(pcm, 0);
+  return (await resample([pcm], rate, Math.ceil(src.duration * RATE)))[0];
+}
+async function resample(sides, rate, length) {
+  const ctx = new OfflineAudioContext(sides.length, length, RATE), node = ctx.createBufferSource(), buf = ctx.createBuffer(sides.length, sides[0].length, rate);
+  sides.forEach((x, c) => buf.copyToChannel(x, c));
   node.buffer = buf; node.connect(ctx.destination); node.start();
-  return (await ctx.startRendering()).getChannelData(0);
+  const out = await ctx.startRendering();
+  return sides.map((_, c) => out.getChannelData(c));
+}
+
+/** Opens a song. read(start, most) gives its evened-out sound from that second on, left and right. */
+export async function openSong(blob) {
+  const input = new MB.Input({ source: new MB.BlobSource(blob), formats: MB.ALL_FORMATS }), track = await input.getPrimaryAudioTrack().catch(() => null);
+  if (!track || !(await track.canDecode())) { input.dispose(); throw new Error('this phone cannot read this kind of audio file'); }
+  const duration = await track.computeDuration(), rate = await track.getSampleRate();
+  return {
+    duration, close: () => input.dispose(),
+    async read(start, most) {
+      const size = Math.ceil(Math.min(most, duration - start) * rate), sides = [];
+      if (size < rate / 2) throw new Error('it is already over at that start time');
+      for await (const { buffer, timestamp } of new MB.AudioBufferSink(track).buffers(start, start + size / rate)) {
+        const at = Math.round((timestamp - start) * rate), skip = Math.max(0, -at), to = Math.max(0, at);
+        for (let c = 0; c < Math.min(2, buffer.numberOfChannels); c++) {
+          sides[c] ??= new Float32Array(size);
+          if (to < size && skip < buffer.length) sides[c].set(buffer.getChannelData(c).subarray(skip, skip + size - to), to);
+        }
+      }
+      if (!sides.length) throw new Error('no sound was found in it');
+      return evenOut(rate === RATE ? sides : await resample(sides, rate, Math.round(size / rate * RATE)));
+    },
+  };
 }
 
 /** Small pictures for the timeline, one at a time. Where it can, it reads only full frames, which is quick on any phone. */
@@ -96,7 +124,46 @@ export async function layOf(src, url) {
   return said;
 }
 
-export async function exportVideo({ src, pcm, keep, plan, zoomStyle, focusY, short, shape, fill, move, turn, text, target, signal, onProgress }) {
+/**
+ * Cuts the person out of these moments of the original video. ask(picture) gives the cut-out of one picture. Returns
+ * [{t, c}]: small see-through pictures of where the person is, as the video is shown after turning.
+ */
+export async function cutOut(src, turn, times, ask, onPicture, ready) {
+  const view = turned(src, turn), k = 768 / Math.max(view.width, view.height), even = (v) => Math.max(64, Math.round(v * k / 32) * 32);
+  const w = even(view.width), h = even(view.height), lay = await src.lay, small = new OffscreenCanvas(w, h), g = small.getContext('2d', { willReadFrequently: true }), out = [];
+  for await (const frame of new MB.VideoSampleSink(src.video).samplesAtTimestamps(times)) {
+    if (!frame) continue;
+    turning(painter(frame, lay), turn)(g, 0, 0, w, h);
+    const t = frame.timestamp;
+    frame.close();
+    const alpha = await ask({ first: !out.length, w, h, pixels: g.getImageData(0, 0, w, h).data }), pic = new ImageData(w, h);
+    for (let i = 0; i < alpha.length; i++) pic.data[4 * i + 3] = alpha[i];
+    const c = new OffscreenCanvas(w, h);
+    c.getContext('2d').putImageData(pic, 0, 0);
+    out.push({ t, c });
+    onPicture(out.length / times.length);
+    if (!(await ready())) return null;
+  }
+  return out;
+}
+
+let layer;
+/** Draws only the person, enlarged by zoom {z, x, y}: the picture, kept where the cut-out nearest to moment t says so. draw(g) draws the picture. */
+export function drawPerson(ctx, w, h, masks, t, box, zoom, draw) {
+  const near = masks.reduce((a, b) => (Math.abs(b.t - t) < Math.abs(a.t - t) ? b : a));
+  layer ??= new OffscreenCanvas(1, 1);
+  if (layer.width !== w || layer.height !== h) { layer.width = w; layer.height = h; }
+  const g = layer.getContext('2d');
+  g.setTransform(1, 0, 0, 1, 0, 0); g.globalCompositeOperation = 'source-over'; g.clearRect(0, 0, w, h);
+  g.imageSmoothingQuality = 'high';
+  g.setTransform(zoom.z, 0, 0, zoom.z, zoom.x, zoom.y);
+  draw(g);
+  g.globalCompositeOperation = 'destination-in';
+  g.drawImage(near.c, box.x * w, box.y * h, box.w * w, box.h * h);
+  ctx.drawImage(layer, 0, 0);
+}
+
+export async function exportVideo({ src, sound, hook, outro, masks, keep, plan, zoomStyle, focusY, short, shape, fill, move, turn, text, target, signal, onProgress }) {
   const { fps } = src, lay = await src.lay, view = turned(src, turn);
   const [w, h] = outputSize(view, short, shape, fill), at = place(view, shape, fill, move);
   const bare = at.w < 0.999 || at.h < 0.999;                               // the picture does not cover the frame
@@ -114,15 +181,16 @@ export async function exportVideo({ src, pcm, keep, plan, zoomStyle, focusY, sho
   output.addAudioTrack(snd);
   await output.start();
 
-  const sound = cutAudio(pcm, keep), times = [];
+  const times = [];
   for (const [a, b] of keep) for (let i = Math.round(a * fps); i < Math.round(b * fps); i++) times.push((i + 0.5) / fps);
   const addSound = async (i) => {                                          // one second at a time, next to its picture
-    const part = sound.subarray(i * RATE, (i + 1) * RATE);
-    if (!part.length) return;
-    const buf = new AudioBuffer({ length: part.length, numberOfChannels: 2, sampleRate: RATE });
-    buf.copyToChannel(part, 0); buf.copyToChannel(part, 1);
+    const parts = sound.map((x) => x.subarray(i * RATE, (i + 1) * RATE)), { length } = parts[0];
+    if (!length) return;
+    const buf = new AudioBuffer({ length, numberOfChannels: 2, sampleRate: RATE });
+    parts.forEach((x, c) => buf.copyToChannel(x, c));
     await snd.add(buf);
   };
+  const ending = outro ? Math.round(outro.seconds * fps) : 0, all = times.length + ending;
   let n = 0, second = 0;
   try {
     for await (const frame of new MB.VideoSampleSink(src.video).samplesAtTimestamps(times)) {
@@ -130,19 +198,29 @@ export async function exportVideo({ src, pcm, keep, plan, zoomStyle, focusY, sho
       const t = n / fps;
       if (t >= second) await addSound(second++);
       if (frame) {
-        const z = zoomAt(plan, t, zoomStyle);
-        ctx.setTransform(z, 0, 0, z, w * (1 - z) * 0.5, h * (1 - z) * focusY);
+        const z = zoomAt(plan, t, zoomStyle), zoom = { z, x: w * (1 - z) * 0.5, y: h * (1 - z) * focusY }, bright = brightAt(hook, t);
+        ctx.setTransform(z, 0, 0, z, zoom.x, zoom.y);
+        if (bright !== 1) ctx.filter = `brightness(${bright})`;
         const paint = turning(painter(frame, lay), turn);
         if (bare) drawBackdrop(ctx, w, h, paint, view);
         paint(ctx, at.x * w, at.y * h, at.w * w, at.h * h);
         ctx.setTransform(1, 0, 0, 1, 0, 0);                                // the text stays still while the picture zooms
-        drawText(ctx, w, h, t, text);
+        ctx.filter = 'none';
+        drawHook(ctx, w, h, t, hook, masks?.length ? () => drawPerson(ctx, w, h, masks, frame.timestamp, at, zoom, (g) => paint(g, at.x * w, at.y * h, at.w * w, at.h * h)) : null);
+        if (hook?.style !== 'intro' || t >= hookLength(hook)) drawText(ctx, w, h, t, text);   // the intro has its own words
         frame.close();
       }
       await pic.add(t, 1 / fps);
-      if (++n % 5 === 0) onProgress(n / times.length);
+      if (++n % 5 === 0) onProgress(n / all);
     }
-    while (second * RATE < sound.length) await addSound(second++);
+    for (let k = 0; k < ending; k++, n++) {
+      if (signal.aborted) throw new DOMException('Cancelled', 'AbortError');
+      if (n / fps >= second) await addSound(second++);
+      drawOutro(ctx, w, h, k / fps, outro);
+      await pic.add(n / fps, 1 / fps);
+      if (n % 5 === 0) onProgress(n / all);
+    }
+    while (second * RATE < sound[0].length) await addSound(second++);
     await output.finalize();
   } catch (e) {
     await output.cancel().catch(() => {});

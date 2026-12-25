@@ -12,6 +12,9 @@ import android.os.Bundle;
 import android.provider.MediaStore;
 import android.util.Base64;
 import android.view.WindowManager;
+import android.database.Cursor;
+import android.provider.DocumentsContract;
+import android.util.Log;
 import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -29,16 +32,20 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.RandomAccessFile;
+import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 /** Shows the app's own pages, opens the video picker and puts finished videos in the gallery. */
 public class MainActivity extends Activity {
     /** Reserved by Google for pages packed inside an app; it never reaches the internet. */
     private static final String HOST = "appassets.androidplatform.net";
-    private static final int PICK_VIDEO = 1, PICK_PACK = 2;
+    private static final int PICK_VIDEO = 1, PICK_PACK = 2, PICK_FOLDER = 3;
+    /** Pages ask for a song by this path and the song's id. */
+    private static final String MUSIC = "/music/";
     private WebView web;
     private ValueCallback<Uri[]> picker;
     private Speech speech, english;
@@ -97,10 +104,32 @@ public class MainActivity extends Activity {
             if (result == RESULT_OK && data != null && data.getData() != null) unpack(data.getData());
             return;
         }
+        if (request == PICK_FOLDER) {
+            if (result == RESULT_OK && data != null && data.getData() != null) keepFolder(data.getData());
+            return;
+        }
         if (request != PICK_VIDEO || picker == null) return;
         Uri uri = result == RESULT_OK && data != null ? data.getData() : null;
         picker.onReceiveValue(uri == null ? null : new Uri[] {uri});
         picker = null;
+    }
+
+    /** The music folder stays readable after a restart. The app can read this folder and nothing else on the phone. */
+    private void keepFolder(Uri folder) {
+        Uri old = musicFolder();
+        try {
+            getContentResolver().takePersistableUriPermission(folder, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            if (old != null && !old.equals(folder)) getContentResolver().releasePersistableUriPermission(old, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        } catch (SecurityException ignored) {
+            // the new folder then works until the app is closed; an old one may be gone already
+        }
+        getPreferences(MODE_PRIVATE).edit().putString("music", folder.toString()).apply();
+        tell("onMusic", new JSONObject());
+    }
+
+    private Uri musicFolder() {
+        String s = getPreferences(MODE_PRIVATE).getString("music", null);
+        return s == null ? null : Uri.parse(s);
     }
 
     private Speech pack(boolean toEnglish) {
@@ -190,6 +219,16 @@ public class MainActivity extends Activity {
             Uri u = request.getUrl();
             if (!HOST.equals(u.getHost())) return null;
             try {
+                if (u.getPath().startsWith(MUSIC)) {
+                    InputStream song = null;
+                    try {
+                        song = getContentResolver().openInputStream(DocumentsContract.buildDocumentUriUsingTree(musicFolder(), u.getPath().substring(MUSIC.length())));
+                    } catch (RuntimeException e) {
+                        Log.w("MobileReelStudio", e);                      // the folder was removed, or may not be read any more
+                    }
+                    if (song == null) throw new IOException("no such song");
+                    return new WebResourceResponse("application/octet-stream", null, song);
+                }
                 return new WebResourceResponse(type(u.getPath()), "utf-8", getAssets().open("web" + u.getPath()));
             } catch (IOException e) {
                 WebResourceResponse none = new WebResourceResponse("text/plain", "utf-8", new ByteArrayInputStream(new byte[0]));
@@ -224,6 +263,37 @@ public class MainActivity extends Activity {
         private final File temp = new File(getCacheDir(), "saving.mp4");
         private RandomAccessFile out;
         private Uri saved;
+
+        /** Opens the folder picker. onMusic is called when a folder was chosen. */
+        @JavascriptInterface
+        public String musicPick() {
+            try {
+                startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION), PICK_FOLDER);
+                return null;
+            } catch (ActivityNotFoundException e) {
+                return reason(e);
+            }
+        }
+
+        /** The audio files in the chosen folder: {folder, files: [{id, name}]}, {} when none is chosen yet, or {error}. */
+        @JavascriptInterface
+        public String musicList() {
+            Uri tree = musicFolder();
+            if (tree == null) return "{}";
+            JSONArray files = new JSONArray();
+            String id = DocumentsContract.getTreeDocumentId(tree), folder = id.substring(Math.max(id.lastIndexOf('/'), id.lastIndexOf(':')) + 1);
+            String[] columns = {DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE};
+            try (Cursor c = getContentResolver().query(DocumentsContract.buildChildDocumentsUriUsingTree(tree, id), columns, null, null, null)) {
+                if (c == null) throw new IOException("the folder did not answer");
+                while (c.moveToNext()) {
+                    String name = String.valueOf(c.getString(1)), mime = String.valueOf(c.getString(2));
+                    if (mime.startsWith("audio/") || name.toLowerCase(Locale.ROOT).matches(".*\\.(mp3|wav|m4a|aac|ogg|opus|flac|mka)")) files.put(object("id", c.getString(0), "name", name));
+                }
+                return object("folder", folder, "files", files).toString();
+            } catch (IOException | RuntimeException e) {
+                return object("folder", folder, "error", reason(e)).toString();
+            }
+        }
 
         @JavascriptInterface
         public String begin() {

@@ -10,7 +10,7 @@ export const wordKey = (script, line, k) => `${script.heard ? `#${line}` : scrip
 const bare = (w) => w.replace(/^[^\p{L}\p{M}\p{N}]+|[^\p{L}\p{M}\p{N}]+$/gu, '');
 
 /** Every spoken script word that is still in the edit: {text, key, from, to} in the edited video's seconds. */
-function spoken(script, keep) {
+export function spoken(script, keep) {
   const out = [];
   script.takes.forEach((take, group) => {
     const line = script.lines[take.line], words = wordsOf(line);

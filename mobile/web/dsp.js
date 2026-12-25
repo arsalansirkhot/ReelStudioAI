@@ -289,7 +289,7 @@ export function findRepeats(pcm, db, { limit = 0.7, onProgress } = {}) {
 }
 
 // ---------------------------------------------------------------- noise
-function biquad(x, b0, b1, b2, a1, a2) {
+export function biquad(x, b0, b1, b2, a1, a2) {
   let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
   for (let i = 0; i < x.length; i++) {
     const v = x[i], y = b0 * v + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;

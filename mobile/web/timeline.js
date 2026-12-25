@@ -3,11 +3,11 @@
 import { outToSrc, srcToOut, totalOf } from './dsp.js';
 import { turning } from './frame.js';
 
-const C = { ground: '#0b0b0c', soft: '#b3b1ad', sound: '#5cc4a8', band: '#15302a', gone: '#7a3a35', goneBand: '#241414', red: '#e5342b', sub: '#ece6d8', subInk: '#2a2519', ink: '#f6f5f3', grip: '#77736c' };
+const C = { ground: '#0b0b0c', soft: '#b3b1ad', sound: '#5cc4a8', band: '#15302a', gone: '#7a3a35', goneBand: '#241414', red: '#e5342b', sub: '#ece6d8', music: '#2f4c78', card: '#fdfdfd', subInk: '#2a2519', ink: '#f6f5f3', grip: '#77736c' };
 const GRIP = 16;                                                           // width of a handle, drawn outside its box
 
 export class Timeline {
-  /** data(): {lane, keep, plan, peaks, text, sel, pick, thumbs, turn}. on: what to do when something is touched. */
+  /** data(): {lane, keep, plan, peaks, text, sel, pick, thumbs, turn, tail (seconds of end card), hook (seconds), song (name)}. on: what to do when something is touched. */
   constructor(canvas, data, on) {
     this.c = canvas; this.data = data; this.on = on; this.at = 0; this.pps = 62; this.fingers = new Map(); this.grip = null;
     canvas.onpointerdown = (e) => this.down(e);
@@ -23,6 +23,7 @@ export class Timeline {
     const r = { ruler: 20, pic: [22, pic], wave: [26 + pic, wave] };
     let y = 26 + pic + wave + 6;
     for (const kind of ['sub', 'punch']) if (this.list(text, kind)?.length) { r[kind] = [y, 28]; y += 32; }
+    if (this.data().song) { r.music = [y, 24]; y += 28; }
     r.height = y;
     return r;
   }
@@ -39,7 +40,8 @@ export class Timeline {
   srcAt(x) { const { lane } = this.data(); return outToSrc(Math.min(totalOf(lane) - 0.02, Math.max(0, this.at + (x - this.w / 2) / this.pps)), lane); }
   center(src) { this.at = srcToOut(src, this.data().lane); }
 
-  limits() { return [Math.min(62, this.w * 0.85 / Math.max(1, totalOf(this.data().lane))), 420]; }
+  limits() { return [Math.min(62, this.w * 0.85 / Math.max(1, this.total)), 420]; }
+  get total() { const { lane, tail } = this.data(); return totalOf(lane) + tail; }
   stretch(pps) { const [a, b] = this.limits(); this.pps = Math.min(b, Math.max(a, pps)); this.draw(); }
   /** How far it is stretched, 0 to 1, for the slider. */
   get stretched() { const [a, b] = this.limits(); return Math.log(this.pps / a) / Math.log(b / a); }
@@ -51,10 +53,10 @@ export class Timeline {
     const w = this.w = c.clientWidth, h = r.height;
     if (!w || !d.peaks) return;                                            // hidden while typing
     if (c.width !== Math.round(w * k) || c.height !== Math.round(h * k)) { c.width = Math.round(w * k); c.height = Math.round(h * k); }
-    const g = c.getContext('2d'), total = totalOf(d.lane), whole = d.lane !== d.keep;
+    const g = c.getContext('2d'), len = totalOf(d.lane), total = len + d.tail, whole = d.lane !== d.keep;
     g.setTransform(k, 0, 0, k, 0, 0);
     g.fillStyle = C.ground; g.fillRect(0, 0, w, h);
-    const left = Math.max(0, this.x(0)), right = Math.min(w, this.x(total));
+    const left = Math.max(0, this.x(0)), right = Math.max(left, Math.min(w, this.x(len)));
 
     // Ruler
     const step = [0.5, 1, 2, 5, 10, 30, 60].find((s) => s * this.pps >= 62) || 60;
@@ -67,7 +69,7 @@ export class Timeline {
     const [py, ph] = r.pic, [wy, wh] = r.wave, cell = Math.round(ph * 0.85);
     g.fillStyle = '#232325'; g.fillRect(left, py, right - left, ph);
     if (d.thumbs.length) for (let i = Math.max(0, Math.floor((left - this.x(0)) / cell)); this.x(0) + i * cell < right; i++) {
-      const x = this.x(0) + i * cell, cw = Math.min(cell, this.x(total) - x);
+      const x = this.x(0) + i * cell, cw = Math.min(cell, this.x(len) - x);
       this.picture(g, d, outToSrc((i + 0.5) * cell / this.pps, d.lane), x, py, cell, ph, cw);
     }
 
@@ -84,7 +86,7 @@ export class Timeline {
     g.lineWidth = 2.4; g.lineCap = 'round';
     for (const cut of whole ? [false, true] : [false]) {
       g.beginPath();
-      for (let i = Math.max(0, Math.floor((this.at - w / 2 / this.pps) / pitch)); i * pitch < total && this.x(i * pitch) < w; i++) {
+      for (let i = Math.max(0, Math.floor((this.at - w / 2 / this.pps) / pitch)); i * pitch < len && this.x(i * pitch) < w; i++) {
         const src = outToSrc((i + 0.5) * pitch, d.lane);
         if (kept(src) === cut) continue;
         let m = 1e-5;
@@ -104,6 +106,24 @@ export class Timeline {
       for (const [a, b] of d.lane.slice(0, -1)) { o += b - a; g.fillRect(this.x(o) - 0.75, py, 1.5, ph); }
       g.fillStyle = C.ink;                                                 // zoomed sentences
       for (const z of d.plan) { g.beginPath(); g.roundRect(this.x(z.from) + 2, py + 3, Math.max(4, (z.to - z.from) * this.pps - 4), 3, 1.5); g.fill(); }
+    }
+
+    // The hook, the end card and the music
+    const label = (text, x, y, ink) => { g.fillStyle = ink; g.font = '600 12px Figtree, sans-serif'; g.textAlign = 'left'; g.fillText(text, x, y); };
+    if (d.hook) {
+      const b = this.x(d.hook), from = this.x(0);
+      g.strokeStyle = C.red; g.lineWidth = 2; g.strokeRect(from + 1, py + 1, Math.max(2, b - from - 2), ph - 2);
+      g.fillStyle = C.red; g.beginPath(); g.roundRect(from, py + ph - 18, 40, 18, [0, 6, 0, 0]); g.fill(); label('Hook', from + 7, py + ph - 8.5, '#fff');
+    }
+    if (d.tail) {
+      const a = this.x(len) + 1, tall = wy + wh - py;
+      g.save(); g.beginPath(); g.roundRect(a, py, Math.max(3, d.tail * this.pps - 1), tall, 6); g.clip();
+      g.fillStyle = C.card; g.fillRect(a, py, d.tail * this.pps, tall); label('Outro', a + 8, py + tall / 2, C.subInk); g.restore();
+    }
+    if (r.music) {
+      const [y, tall] = r.music, a = this.x(0), b = this.x(total);
+      g.save(); g.beginPath(); g.roundRect(a, y, Math.max(3, b - a), tall, 7); g.clip();
+      g.fillStyle = C.music; g.fillRect(Math.max(0, a), y, w, tall); label(`♪ ${d.song}`, Math.max(a, 0) + 8, y + tall / 2 + 1, '#fff'); g.restore();
     }
 
     // Subtitles and punch words
@@ -179,7 +199,7 @@ export class Timeline {
     }
     const hit = this.textAt(x, y);
     if (hit && (hit.part !== 'move' || hit.chosen)) { this.grip = { kind: 'text', x, hit, moved: false }; return; }
-    this.grip = { kind: 'slide', x, at: this.at, hit, moved: false, last: [[e.timeStamp, x]] };
+    this.grip = { kind: 'slide', x, y, at: this.at, hit, moved: false, last: [[e.timeStamp, x]] };
     if (hit) this.hold = setTimeout(() => {                                // hold a text to pick it up straight away
       this.on.pick({ kind: hit.kind, id: hit.id }); this.grip = { kind: 'text', x, hit, moved: false };
     }, 350);
@@ -210,7 +230,8 @@ export class Timeline {
     this.grip = null;                                                      // after stretching, the finger that stays does nothing
     if (q?.kind === 'text') { if (q.moved) this.on.textDone(); } else if (q?.kind === 'slide' && e.type === 'pointerup') {
       if (!q.moved) {
-        if (q.hit) this.on.pick({ kind: q.hit.kind, id: q.hit.id }); else { this.on.pick(null); this.slide(this.at + (q.x - this.w / 2) / this.pps); }
+        const song = this.rows().music;
+        if (q.hit) this.on.pick({ kind: q.hit.kind, id: q.hit.id }); else if (song && q.y >= song[0]) this.on.song(); else { this.on.pick(null); this.slide(this.at + (q.x - this.w / 2) / this.pps); }
         return;
       }
       const [t0, x0] = q.last[0], [t1, x1] = q.last[q.last.length - 1];
@@ -226,7 +247,7 @@ export class Timeline {
   }
   slide(at) {
     const { lane } = this.data();
-    this.at = Math.min(totalOf(lane), Math.max(0, at));
-    this.on.slide(outToSrc(Math.min(this.at, totalOf(lane) - 0.02), lane));
+    this.at = Math.min(this.total, Math.max(0, at));
+    this.on.slide(outToSrc(Math.min(this.at, totalOf(lane) - 0.02), lane), this.at);
   }
 }

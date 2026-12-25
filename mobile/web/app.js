@@ -1,10 +1,12 @@
 import * as D from './dsp.js';
 import { drawBackdrop, outputSize, place, ratioOf, turned, turning } from './frame.js';
-import { FONTS, current, drawText, punchPlan, shift, subtitlePlan, wordKey, wordsOf } from './text.js';
+import { FONTS, current, drawText, punchPlan, shift, spoken, subtitlePlan, wordKey, wordsOf } from './text.js';
 import { alike, retype, skeleton } from './transcript.js';
 import { Picture } from './picture.js';
 import { Timeline } from './timeline.js';
-import { openVideo, readAudio, exportVideo, layOf, thumbnails, BufferTarget, StreamTarget } from './export.js';
+import { HOOK_FONTS, brightAt, drawHook, drawOutro, hookLength, hookSoundAt, introPhrases, typedPhrases } from './hook.js';
+import { hookSound, mix } from './music.js';
+import { openVideo, openSong, readAudio, exportVideo, cutOut, drawPerson, layOf, thumbnails, BufferTarget, StreamTarget } from './export.js';
 
 const $ = (id) => document.getElementById(id);
 const phone = window.Phone;                                                // the Android side; absent in a browser
@@ -49,10 +51,16 @@ const defaults = () => ({
   turn: 0, shape: 'original', fill: true, move: 50, script: { text: '', language: remembered('language') || 'kokni', into: remembered('into') || 'same', heard: false, lines: [], takes: [], notes: [] },
   subs: true, subSize: 0, subCount: 4, subPlain: true, subAt: { ...HOME.sub },
   chosen: [], punchSize: 16, punchAt: { ...HOME.punch }, punchPlaces: {}, punchEach: false, times: {},
+  hook: { style: 'none', speed: 1, sound: 'shutter', volume: 60, seconds: 2.5, line: 47, color: '#A9D3DF', edits: {}, own: '' },
+  outro: { preset: 'follow', text1: '', text2: '', seconds: 1.5, size: 1, dark: false, ...remembered('outro'), on: false },
+  music: { id: null, name: '', duration: 0, level: 'balanced', start: 0, repeat: true },
 });
 let S = defaults(), V = null;                                              // S: choices, V: the loaded video
+let hook = null, outro = null;                                             // the opening and the end card, ready to draw; null when off
 let keep = [], plan = [], spans = [], repeats = [], text = null, history = [], undone = [], sel = null;
 
+/** Length of the finished video. The end card comes after the edit. */
+const full = () => D.totalOf(keep) + (outro?.seconds || 0);
 const view = () => turned(V, S.turn);                                      // the video's size as it is shown
 const same = (a, b) => Math.abs(a - b) < 0.3;
 const activeRepeats = () => repeats.filter((r) => S.accepted.some((k) => same(k, r.from)));
@@ -96,8 +104,16 @@ function planText() {
   };
 }
 
+const OUTROS = { follow: ['', 'follow'], mostly: ['mostly', 'kokni'], randomly: ['randomly', 'arsalan'] };
+function planEnds() {
+  const h = S.hook, o = S.outro, seconds = Math.min(h.seconds, D.totalOf(keep));
+  hook = h.style === 'none' || !keep.length ? null : { style: h.style, speed: h.speed, seconds, line: h.line / 100, color: h.color, phrases: h.style !== 'intro' ? [] : S.script.takes.length ? introPhrases(spoken(S.script, keep), seconds, h.edits) : typedPhrases(h.own, seconds) };
+  const [text1, text2] = OUTROS[o.preset] || [o.text1.trim(), o.text2.trim()];
+  outro = o.on && keep.length ? { text1, text2, seconds: o.seconds, size: o.size, dark: o.dark } : null;
+}
+
 function refresh() {
-  const at = D.outToSrc(P.pos, keep);
+  const at = D.outToSrc(P.pos, keep), after = outro && P.pos >= D.totalOf(keep) ? P.pos - D.totalOf(keep) : -1;
   const db = sound()?.db || V.db;
   const speech = S.preset === 'Off' ? [[0, V.duration]] : D.computeKeep(db, V.duration, S);
   repeats = suggestions();
@@ -111,18 +127,27 @@ function refresh() {
     return { from, to, text, key, on };
   });
   plan = spans.filter((s) => s.on).map((s) => ({ from: s.from, to: s.to, amount: S.amount / 100 }));
-  planText();
-  P.load(D.srcToOut(at, keep));
-  draw();
+  planText(); planEnds();
+  P.load(outro && after >= 0 ? D.totalOf(keep) + Math.min(after, outro.seconds - 0.02) : D.srcToOut(at, keep));
+  draw(); wantCutOut();
 }
 
 // ---------------------------------------------------------------- playing the edit
 // The edited sound is the clock; the picture follows it over the cuts (see picture.js).
-const picture = new Picture([$('video'), $('video2')], () => drawBack());
+const picture = new Picture([$('video'), $('video2')], () => { drawBack(); showOver(); });
 const P = {
   pos: 0, playing: false, only: null, back: 0, node: null, ctx: null, until: null, original: false, backAt: 0,
   get parts() { return this.only || keep; },
+  /** Length of what plays. */
+  get length() { return this.only ? D.totalOf(this.only) : full(); },
+  /** Is this moment on the end card? */
+  get ended() { return !this.only && !!outro && this.pos >= D.totalOf(keep); },
   buffer() {
+    if (!this.only && !this.original) {
+      const sides = soundtrack(), b = this.ctx.createBuffer(2, sides[0].length, D.RATE);
+      sides.forEach((x, c) => b.copyToChannel(x, c));
+      return b;
+    }
     const s = this.original ? V.raw : (sound()?.pcm || V.raw), pcm = D.cutAudio(s, this.parts);
     if (this.original && Number.isFinite(V.lufs)) {                        // same loudness, so the comparison is fair
       const g = Math.min(10 ** ((-14 - V.lufs) / 20), 0.98 / (V.peak || 1));
@@ -136,24 +161,25 @@ const P = {
     const was = this.playing;
     this.stop();
     this.buf = null;
-    this.pos = Math.min(Math.max(0, pos), D.totalOf(this.parts));
+    this.pos = Math.min(Math.max(0, pos), this.length);
     if (was) this.start(); else this.show(true);
   },
   src() { return D.outToSrc(this.pos, this.parts); },
   start(until = null) {
     if (!this.parts.length) return toast('Everything is cut. Lower a setting or press Undo.');
     if (this.playing) this.stop();
+    songStop();
     this.ctx ??= new AudioContext({ sampleRate: D.RATE });
     this.ctx.resume(); this.waitFrom = 0;
     this.buf ??= this.buffer();
-    if (this.pos >= D.totalOf(this.parts) - 0.05) this.pos = 0;
+    if (this.pos >= this.length - 0.05) this.pos = 0;
     this.until = until;
     this.node = this.ctx.createBufferSource();
     this.node.buffer = this.buf; this.node.connect(this.ctx.destination);
     this.t0 = this.ctx.currentTime + 0.05 - this.pos;
     this.node.start(this.ctx.currentTime + 0.05, this.pos);
     this.playing = true;
-    picture.start(this.parts, this.pos);
+    if (!this.ended) picture.start(this.parts, this.pos);
     showPlay(true);
     this.loop();
   },
@@ -168,22 +194,22 @@ const P = {
   loop() {
     const now = this.ctx.currentTime - this.t0 - (this.ctx.outputLatency || 0);
     this.pos = Math.max(this.pos, now);
-    const end = this.until ?? D.totalOf(this.parts);
+    const end = this.until ?? this.length;
     if (this.pos >= end) { this.pos = end; this.stop(); this.show(true); return; }
     this.show(false);
     this.raf = requestAnimationFrame(() => this.loop());
   },
   /** src: a moment of the original to look at while sliding, which may be one that is cut. */
   show(exact, src) {
-    if (exact) picture.still(src ?? Math.min(D.outToSrc(this.pos, this.parts), V.duration - 0.03)); else this.pair(picture.follow(this.parts, this.pos));
+    if (this.ended && !exact) { if (picture.playing) picture.stop(); this.pair(false); } else if (exact) picture.still(src ?? Math.min(D.outToSrc(this.pos, this.parts), V.duration - 0.03)); else this.pair(picture.follow(this.parts, this.pos));
     const z = this.only ? 1 : D.zoomAt(plan, this.pos, S.zoomStyle), pic = $('pic');
     pic.style.transformOrigin = `50% ${S.focus}%`;
     pic.style.transform = z === 1 ? '' : `scale(${z})`;
     const t = performance.now();
     if (t - this.backAt > 100) { this.backAt = t; drawBack(); }              // the blurred edges can change more slowly
-    showText();
+    showText(); showOver();
     $('now').textContent = clockText(this.pos);
-    if (src === undefined && (this.playing || !sel)) line.center(this.src());
+    if (src === undefined && (this.playing || !sel)) here();
     line.draw();
   },
   /** Sound and picture stay together: if the picture is not ready, the sound pauses for that moment. */
@@ -197,14 +223,26 @@ const P = {
   seek(pos) { const was = this.playing; this.stop(); this.pos = pos; if (was) this.start(); else this.show(true); },
 };
 
+/** Everything that is heard in the finished video, left and right. Preview and saved video both use this. */
+function soundtrack() {
+  const music = S.music.id && song ? { sides: song.sides, level: S.music.level, repeat: S.music.repeat } : null;
+  return mix(D.cutAudio(sound()?.pcm || V.raw, keep), full(), music, hook && S.hook.sound !== 'none' ? { pcm: hookSound(S.hook.sound), at: hookSoundAt(hook), volume: S.hook.volume / 100 } : null);
+}
+
 // ---------------------------------------------------------------- drawing
 const showPlay = (on) => { $('play').innerHTML = icon(on ? 'pause' : 'play'); $('play').setAttribute('aria-label', on ? 'Pause' : 'Play'); };
 let tool = null, pick = null;                                              // the open sheet, and the text chosen on the timeline
 const WHOLE = ['pauses', 'repeats'];                                       // these show the whole video, with the cut parts dark
 let whole = null;
-const line = new Timeline($('line'), () => ({ lane: WHOLE.includes(tool) ? whole : keep, keep, plan, peaks: V && (sound()?.peaks || V.peaks), text, sel, pick, thumbs: V.thumbs, turn: S.turn }), {
+/** Puts the timeline where the player is. */
+const here = () => { if (P.ended && !WHOLE.includes(tool)) line.at = P.pos; else line.center(P.src()); };
+const line = new Timeline($('line'), () => ({ lane: WHOLE.includes(tool) ? whole : keep, keep, plan, peaks: V && (sound()?.peaks || V.peaks), text, sel, pick, thumbs: V.thumbs, turn: S.turn, tail: outro && !WHOLE.includes(tool) ? outro.seconds : 0, hook: WHOLE.includes(tool) ? 0 : hookLength(hook), song: S.music.id && !WHOLE.includes(tool) ? S.music.name : '' }), {
   touch() { if (P.playing) { P.stop(); P.show(true); } },
-  slide(src) { P.pos = Math.min(D.srcToOut(src, keep), Math.max(0, D.totalOf(keep) - 0.02)); P.show(true, src); },
+  song() { openTab('music'); },
+  slide(src, at) {
+    if (outro && !WHOLE.includes(tool) && at >= D.totalOf(keep)) { P.pos = Math.min(at, full() - 0.02); return P.show(true); }
+    P.pos = Math.min(D.srcToOut(src, keep), Math.max(0, D.totalOf(keep) - 0.02)); P.show(true, src);
+  },
   stretched() { $('stretch').value = line.stretched * 100; },
   select(i, t) {
     sel[i] = i ? Math.max(t, sel[0] + 0.05) : Math.min(t, sel[1] - 0.05);
@@ -237,7 +275,7 @@ function drawPick() {
   const bar = pick && !tool;
   $('pickBar').hidden = !bar; $('tools').hidden = !!tool || !!bar;
   // The bars are equally high, so the timeline does not move away under the finger. The times go in the top line.
-  $('length').replaceChildren(...(bar ? [`${(it.to - it.from).toFixed(1)} s`, small(` from ${clockText(it.from)}`)] : [minutes(D.totalOf(keep)), small(` was ${minutes(V.duration)}`)]));
+  $('length').replaceChildren(...(bar ? [`${(it.to - it.from).toFixed(1)} s`, small(` from ${clockText(it.from)}`)] : [minutes(full()), small(` was ${minutes(V.duration)}`)]));
   if (!bar) return;
   $('pickEdit').hidden = pick.kind !== 'sub' || !S.script.heard; $('pickOff').hidden = pick.kind !== 'punch'; $('pickUsual').disabled = !S.times[it.id];
 }
@@ -257,13 +295,15 @@ function layoutFrame() {
   const o = $('text'), k = devicePixelRatio || 1;
   o.width = Math.round(w * k); o.height = Math.round(w / r * k); shown = '';
   showText();
+  const over = $('over'), fine = Math.min(2, k);
+  over.width = Math.round(w * fine); over.height = Math.round(w / r * fine); overlaid = ''; showOver();
   c.width = 270; c.height = Math.round(270 / r);
   drawBack();
 }
 let shown = '', boxes = {};
 /** Draws the subtitles and punch words for this moment, only when they change. */
 function showText() {
-  const c = $('text'), ok = text && !P.only;
+  const c = $('text'), ok = text && !P.only && !P.ended && !(hook?.style === 'intro' && P.pos < hook.seconds);   // the intro has its own words
   const id = ok ? JSON.stringify([current(text.subs, P.pos)?.text, current(text.punches, P.pos), text.subAt, text.subSize, text.punchSize, c.width, c.height]) : '-';
   if (id === shown) return;
   shown = id;
@@ -271,6 +311,147 @@ function showText() {
   g.clearRect(0, 0, c.width, c.height);
   boxes = ok ? drawText(g, c.width, c.height, P.pos, text) : {};
   if (drag?.guide) { g.fillStyle = '#ffc247'; g.fillRect(c.width / 2 - 1, 0, 2, c.height); }
+}
+
+let overlaid = '';
+/** Draws the hook and the end card over the picture, with the same functions as the saved video. */
+function showOver() {
+  if (!V) return;
+  const c = $('over'), w = c.width, h = c.height, opening = !P.only && !P.ended && hook && P.pos < hookLength(hook), pic = $('pic');
+  const bright = opening ? brightAt(hook, P.pos) : 1, filter = bright === 1 ? '' : `brightness(${bright})`;
+  if (pic.style.filter !== filter) pic.style.filter = filter;
+  if (!opening && !P.ended && !overlaid) return;
+  const g = c.getContext('2d');
+  g.clearRect(0, 0, w, h);
+  overlaid = opening || P.ended;
+  if (P.ended) return drawOutro(g, w, h, P.pos - D.totalOf(keep), outro);
+  if (!opening) return;
+  const v = picture.front, masks = V.masks?.key === cutKey() ? V.masks.list : [], z = D.zoomAt(plan, P.pos, S.zoomStyle), p = place(view(), S.shape, S.fill, S.move / 100);
+  drawHook(g, w, h, P.pos, hook, masks.length && v.readyState >= 2
+    ? () => drawPerson(g, w, h, masks, v.currentTime, p, { z, x: w * (1 - z) * 0.5, y: h * (1 - z) * S.focus / 100 }, (q) => turning((a, ...b) => a.drawImage(v, ...b), S.turn)(q, p.x * w, p.y * h, p.w * w, p.h * h)) : null);
+}
+
+// ---------------------------------------------------------------- the person cut out for the opening words
+let cutter = null, cutting = null, cutTimer = 0;
+/** The moments of the original video that the opening shows, at most 30 a second. */
+function cutTimes() {
+  const out = [], step = V.fps >= 50 ? 2 : 1;
+  let left = Math.round(hook.seconds * V.fps) + 1;
+  for (const [a, b] of keep) for (let i = Math.round(a * V.fps); i < Math.round(b * V.fps) && left > 0; i++, left--) if (left % step === 0) out.push((i + 0.5) / V.fps);
+  return out;
+}
+const needsCut = () => hook?.style === 'intro' && hook.phrases.some((p) => p.text);
+const cutKey = () => { const t = cutTimes(); return `${S.turn}|${t.length}|${t.reduce((s, x, i) => s + x * (i + 1), 0).toFixed(2)}`; };
+/** Makes the cut-out a moment after the last change, while the person goes on working. */
+function wantCutOut() {
+  clearTimeout(cutTimer);
+  if (!needsCut()) { if (cutting) cutting.stopped = true; return drawCut(); }
+  const key = cutKey();
+  if (V.masks?.key === key || (cutting?.key === key && !cutting.stopped)) return drawCut();
+  if (cutting) cutting.stopped = true;
+  cutTimer = setTimeout(() => cutOutNow(), 700);
+  drawCut();
+}
+async function cutOutNow(onPart) {
+  clearTimeout(cutTimer);
+  if (!needsCut()) return;
+  const key = cutKey(), mine = V;
+  if (V.masks?.key === key) return;
+  if (cutting?.key === key && !cutting.stopped) { cutting.onPart = onPart; return cutting.promise; }
+  const before = cutting?.promise, job = { key, part: 0, stopped: false, onPart };
+  if (cutting) cutting.stopped = true;
+  cutting = job;
+  const ask = (picture) => new Promise((ok, no) => {
+    cutter ??= new Worker('cutout.js', { type: 'module' });
+    cutter.onmessage = ({ data }) => (data.error ? no(new Error(data.error)) : ok(data.alpha));
+    cutter.onerror = (e) => no(new Error(e.message || 'the cut-out stopped'));
+    cutter.postMessage(picture, [picture.pixels.buffer]);
+  });
+  // It waits while the video plays, so the picture does not stop.
+  const ready = async () => { while (P.playing && !job.stopped && V === mine) await new Promise((ok) => setTimeout(ok, 300)); return !job.stopped && V === mine; };
+  job.promise = (async () => {
+    try {
+      await before;
+      if (!(await ready())) return;
+      const list = await cutOut(mine, S.turn, cutTimes(), ask, (p) => { job.part = p; job.onPart?.(p); drawCut(); }, ready);
+      if (list && !job.stopped) mine.masks = { key, list };
+    } catch (e) {
+      console.error(e);
+      if (!job.stopped) { mine.masks = { key, list: [] }; toast(`You could not be cut out of the picture, so the words stand in front of you: ${e.message}`); }
+    } finally {
+      if (cutting === job) cutting = null;
+      if (V === mine) { drawCut(); if (!P.playing) showOver(); }
+    }
+  })();
+  return job.promise;
+}
+function drawCut() {
+  if (tool !== 'hook') return;
+  $('hookNote').textContent = S.hook.style === 'none' ? 'An effect on the first moments of the video.'
+    : S.hook.style === 'flash' ? 'A black frame, a warm flash and a few very bright frames that settle into your video.'
+    : cutting && !cutting.stopped ? `Cutting you out of the first ${hook.seconds.toFixed(1)} s, so the words can stand behind you… ${Math.round(cutting.part * 100)}%`
+    : V.masks?.list.length && V.masks.key === cutKey() ? 'The picture opens from a thin strip while your first words stand big behind you.'
+    : 'The picture opens from a thin strip while your first words stand big behind you. You are cut out of the picture first, which takes a little while.';
+}
+
+// ---------------------------------------------------------------- the music
+let song = null, songFile = null, solo = null;                        // the sound in use, the file it came from, and what is played on its own
+const readSong = async (id) => {
+  if (songFile?.id === id) return songFile;
+  const answer = await fetch(`/music/${encodeURIComponent(id)}`);
+  if (!answer.ok) throw new Error('it is no longer in the folder');
+  const blob = await answer.blob(), open = await openSong(blob);
+  if (songFile) { songFile.open.close(); URL.revokeObjectURL(songFile.url); }
+  return (songFile = { id, open, url: URL.createObjectURL(blob) });
+};
+/** Makes sure the sound for these music choices is there. */
+async function ensureSong({ id, start, name }) {
+  const key = `${id}|${start}`;
+  if (!id || song?.key === key) return true;
+  P.stop(); songStop(); busy('Reading the song…');
+  try { const { open } = await readSong(id); song = { key, sides: await open.read(start, V.duration + 5) }; return true; }
+  catch (e) { console.error(e); toast(`${name} could not be used: ${e.message}.`); return false; }
+  finally { busy(); }
+}
+function songStop() { if (!solo) return; solo.pause(); solo = null; drawSongs(); }
+/** Plays a song on its own, or stops it. */
+async function songPlay(id, name, start = 0) {
+  const was = solo?.song;
+  P.stop(); songStop();
+  if (was === id) return;
+  try {
+    const { url } = await readSong(id), a = new Audio(url);
+    a.song = id; a.currentTime = start; a.onended = songStop; solo = a; drawSongs();
+    await a.play();
+  } catch (e) { if (e.name !== 'AbortError') { console.error(e); songStop(); toast(`${name} could not be played: ${e.message}.`); } }
+}
+let songs = {};
+const byName = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+function findSongs() {
+  songs = phone?.musicList ? JSON.parse(phone.musicList()) : { error: 'music works in the Android app' };
+  songs.files?.sort((a, b) => byName.compare(a.name, b.name));
+}
+window.onMusic = () => { findSongs(); drawSongs(); };
+const title = (name) => name.replace(/\.[^.]+$/, '');
+function drawSongs() {
+  if (tool !== 'music') return;
+  const { folder, files, error } = songs, find = $('musicFind').value.trim().toLowerCase(), found = (files || []).filter((f) => f.name.toLowerCase().includes(find));
+  $('musicFolder').textContent = folder === undefined ? 'Choose your music folder' : 'Choose another folder';
+  $('musicFolder').className = folder === undefined ? 'main' : 'wide';
+  $('musicTitle').hidden = !files?.length; $('musicFind').hidden = !(files?.length > 8);
+  $('musicNote').textContent = error ? `The folder could not be read: ${error}.` : folder === undefined ? 'Put your songs in one folder on the phone, for example a new folder inside Music, and choose it here once. Android does not allow the Download folder itself, but a folder inside it is fine.'
+    : !files.length ? `There are no audio files in ${folder}.` : !found.length ? 'No song has that name.' : `${files.length} ${files.length === 1 ? 'song' : 'songs'} in ${folder}.`;
+  $('musicFiles').replaceChildren(...found.map((f) => row(title(f.name), S.music.id === f.id ? 'in your video' : '',
+    [solo?.song === f.id ? 'Stop' : 'Listen', '', () => songPlay(f.id, title(f.name))],
+    [S.music.id === f.id ? 'Used' : 'Use', S.music.id === f.id ? 'on' : '', () => useSong(f)])));
+  $('musicHear').lastChild.textContent = solo && solo.song === S.music.id ? 'Stop' : 'Hear the song';
+}
+async function useSong({ id, name }) {
+  if (S.music.id === id) return;
+  const next = { ...S.music, id, name: title(name), start: 0 };
+  if (!(await ensureSong(next))) return;
+  next.duration = songFile.open.duration;
+  change((s) => { s.music = next; }); $('panels').scrollTop = 0;
 }
 
 let drag = null, justDragged = false;
@@ -407,10 +588,34 @@ function drawRepeats() {
 }
 
 const minutes = (t) => `${Math.floor(Math.round(t) / 60)}:${String(Math.round(t) % 60).padStart(2, '0')}`;
+/** The Hook, Outro and Music sheets. */
+function drawEnds() {
+  const h = S.hook, o = S.outro, m = S.music, heard = S.script.takes.length > 0;
+  choose('hookStyle', h.style); choose('hookSpeed', h.speed); choose('hookSound', h.sound); choose('hookColor', h.color);
+  $('hookBox').hidden = h.style === 'none'; $('introBox').hidden = h.style !== 'intro'; $('hookVolumeRow').hidden = h.sound === 'none';
+  for (const [id, v, label] of [['hookVolume', h.volume, `${h.volume}%`], ['hookSeconds', h.seconds, `${h.seconds.toFixed(1)} s`], ['hookLine', h.line, h.line < 35 ? 'high' : h.line > 62 ? 'low' : 'middle'], ['outroSeconds', o.seconds, `${o.seconds.toFixed(1)} s`]]) { $(id).value = v; $(`${id}V`).textContent = label; }
+  $('hookOwnBox').hidden = heard; $('hookReset').hidden = !heard || !Object.keys(h.edits).length;
+  if (document.activeElement !== $('hookOwn')) $('hookOwn').value = h.own;
+  if (!$('hookWords').contains(document.activeElement)) $('hookWords').replaceChildren(...(heard && hook?.style === 'intro' ? hook.phrases : []).map((p) => {
+    const li = document.createElement('li'), box = document.createElement('div'), input = document.createElement('input');
+    input.type = 'text'; input.value = p.text; input.enterKeyHint = 'done'; input.setAttribute('aria-label', `Words at ${clockText(p.from)}`);
+    // A moment later, because the list is drawn again and a field that is taken away does not say that typing ended.
+    input.addEventListener('change', () => setTimeout(() => { const text = input.value.trim(); change((s) => { s.hook.edits = { ...s.hook.edits, [p.key]: text }; if (text === p.said) delete s.hook.edits[p.key]; }); }));
+    box.append(small(clockText(p.from)), input); li.append(box);
+    return li;
+  }));
+  drawCut();
+  $('outroOn').checked = o.on; $('outroBox').hidden = !o.on; $('outroOwn').hidden = o.preset !== 'own';
+  choose('outroPreset', o.preset); choose('outroSize', o.size); choose('outroDark', o.dark ? 1 : 0);
+  for (const [id, v] of [['outroText1', o.text1], ['outroText2', o.text2]]) if (document.activeElement !== $(id)) $(id).value = v;
+  $('musicSet').hidden = !m.id; $('songName').textContent = m.name; choose('musicLevel', m.level); $('musicRepeat').checked = m.repeat;
+  $('musicStart').max = Math.max(0, Math.floor(m.duration - 5)); $('musicStart').value = m.start; $('musicStartV').textContent = clockText(m.start);
+  drawSongs();
+}
 const small = (t) => { const s = document.createElement('small'); s.textContent = t; return s; };
 const seen = new Set();                                                    // tools that were opened for this video
 function draw() {
-  const total = D.totalOf(keep);
+  const total = full();
   whole = [[0, V.duration]];
   $('undo').disabled = !history.length; $('redo').disabled = !undone.length;
   $('cleanOn').checked = S.clean; choose('strength', S.strength); $('compare').disabled = !S.clean;
@@ -440,12 +645,12 @@ function draw() {
 
   choose('ratio', S.shape); choose('fill', S.fill ? 1 : 0); $('move').value = S.move;
   $('fitting').hidden = S.shape === 'original'; $('moveRow').hidden = !S.fill;
-  drawScript(); drawTextTabs(); layoutFrame();
+  drawScript(); drawTextTabs(); drawEnds(); layoutFrame();
 
   choose('size', S.size);
   const [w, h] = outputSize(view(), S.size, S.shape, S.fill);
   $('exportNote').textContent = `${w} × ${h}, ${V.fps} frames per second, ${clockText(total)} long. Keep the app open while it saves.`;
-  const done = { noise: S.clean, pauses: seen.has('pauses'), repeats: seen.has('repeats'), subs: S.subs && S.script.takes.length > 0, punch: S.chosen.length > 0, zoom: seen.has('zoom') };
+  const done = { noise: S.clean, pauses: seen.has('pauses'), repeats: seen.has('repeats'), subs: S.subs && S.script.takes.length > 0, punch: S.chosen.length > 0, zoom: seen.has('zoom'), hook: !!hook, outro: !!outro, music: !!S.music.id };
   for (const b of $('tools').children) b.classList.toggle('done', done[b.dataset.tab]);
   drawPick(); line.draw();
 }
@@ -653,9 +858,9 @@ async function load(file) {
     if (V) { URL.revokeObjectURL(V.url); V.input.dispose(); }
     V = { ...src, file, raw, db, peaks, lufs, peak, cleaned: {}, repeats: [], thumbs: [], url: URL.createObjectURL(file) };
     V.lay = layOf(V, V.url);
-    S = defaults(); history = []; undone = []; seen.clear(); pick = null; whole = [[0, V.duration]]; line.pps = 62; line.at = 0;
+    S = defaults(); song = null; songStop(); overlaid = 'old'; history = []; undone = []; seen.clear(); pick = null; whole = [[0, V.duration]]; line.pps = 62; line.at = 0;
     S.subSize = usualSize(V);                               // the sample's size; tall videos need larger letters
-    await Promise.all(FONTS.map((f) => document.fonts.load(f, 'Aaअ'))); sel = null; keep = []; P.pos = 0; P.original = false;
+    await Promise.all([...FONTS, ...HOOK_FONTS].map((f) => document.fonts.load(f, 'Aaअ'))); sel = null; keep = []; P.pos = 0; P.original = false;
     $('start').hidden = true; $('editor').hidden = false; $('done').hidden = true;
     picture.open(V.url);
     openTab(null);
@@ -714,8 +919,10 @@ async function save() {
   const stop = new AbortController(), name = `MobileReelStudio_${new Date().toISOString().slice(0, 19).replace(/[-:]/g, '').replace('T', '_')}.mp4`;
   busy('Saving your video… 0%', () => stop.abort());
   phone?.awake(true);
-  const started = performance.now();
   try {
+    await cutOutNow((p) => { $('busyMsg').textContent = `Cutting you out for the opening… ${Math.round(p * 100)}%`; tick(p); });
+    stop.signal.throwIfAborted();
+    const started = performance.now();
     let target;
     if (phone) {
       const check = (r) => { if (r) throw new Error(r); };
@@ -727,7 +934,7 @@ async function save() {
       }), { chunked: true, chunkSize: 4 << 20 });
     } else target = new BufferTarget();
     await exportVideo({
-      src: V, pcm: sound().pcm, keep, plan, zoomStyle: S.zoomStyle, focusY: S.focus / 100, short: S.size, shape: S.shape, fill: S.fill, move: S.move / 100, turn: S.turn, text, target, signal: stop.signal,
+      src: V, sound: soundtrack(), hook, outro, masks: V.masks?.list, keep, plan, zoomStyle: S.zoomStyle, focusY: S.focus / 100, short: S.size, shape: S.shape, fill: S.fill, move: S.move / 100, turn: S.turn, text, target, signal: stop.signal,
       onProgress: (p) => {
         const left = (performance.now() - started) / p * (1 - p) / 1000;
         $('busyMsg').textContent = `Saving your video… ${Math.round(p * 100)}%${p > 0.05 ? `, about ${left < 60 ? `${Math.ceil(left)} s` : `${Math.ceil(left / 60)} min`} left` : ''}`;
@@ -754,23 +961,24 @@ async function save() {
 
 // ---------------------------------------------------------------- controls
 // The order of work. Shape and Save are not steps; they open from their own buttons.
-const STEPS = [['noise', 'Audio'], ['pauses', 'Pauses'], ['repeats', 'Repeats'], ['subs', 'Subtitles'], ['punch', 'Punch words'], ['zoom', 'Zoom']];
+const STEPS = [['noise', 'Audio'], ['pauses', 'Pauses'], ['repeats', 'Repeats'], ['subs', 'Subtitles'], ['punch', 'Punch words'], ['zoom', 'Zoom'], ['hook', 'Hook'], ['outro', 'Outro'], ['music', 'Music']];
 const TITLES = { ...Object.fromEntries(STEPS), shape: 'Shape of the video', export: 'Save video' };
 /** Opens a tool in place of the tool bar, or goes back to the bar when there is no name. */
 function openTab(name) {
   if (P.only) P.stop();
-  const at = V && keep.length ? P.src() : 0;
+  songStop();
   sel = null; own = false; tool = name;
   if (name) { pick = null; $('toast').hidden = true; }
   $('sheet').hidden = !name; document.body.classList.toggle('open', !!name);
-  if (!name) { if (V && keep.length) { line.center(at); draw(); } return; }
+  if (!name) { if (V && keep.length) { here(); draw(); } return; }
   seen.add(name);
   for (const s of document.querySelectorAll('#panels > section')) s.hidden = s.dataset.tab !== name;
   const step = STEPS.findIndex(([n]) => n === name), next = step >= 0 && STEPS[step + 1];
   $('next').hidden = !next; if (next) $('next').textContent = `Next: ${next[1]}`;
   $('sheetTitle').textContent = TITLES[name]; $('panels').scrollTop = 0;
   if (name === 'subs') $('setup').open = !S.script.takes.length;
-  line.center(at);
+  if (name === 'music') findSongs();
+  here();
   if (name === 'repeats' && repeats.length) { const i = repeats.findIndex((r) => !decided(r)); showRepeat(i < 0 ? 0 : i); } else draw();
 }
 const onChoice = (id, fn) => $(id).addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) fn(b.dataset.v); });
@@ -788,6 +996,7 @@ $('play').onclick = () => { if (P.playing) { P.stop(); P.show(true); } else P.st
 async function goBack(from, to) {
   const last = from[from.length - 1], sens = S.likeness;
   if (last.clean && !(await ensureClean(last.strength))) return;
+  if (!(await ensureSong(last.music))) return;
   from.pop(); to.push(structuredClone(S));
   S = last; if (!S.clean) P.original = false;
   sel = null; own = false; refresh();
@@ -864,6 +1073,37 @@ onChoice('zoomStyle', (v) => change((s) => { s.zoomStyle = v; }));
 onSlide('amount', (s, v) => { s.amount = v; });
 onSlide('focus', (s, v) => { s.focus = v; });
 onChoice('size', (v) => change((s) => { s.size = Number(v); }));
+/** Goes to where the opening words can be seen. */
+function showWords() { if (hook && !P.playing && (P.pos < 1 || P.pos >= hook.seconds)) P.seek(Math.min(1.2, hook.seconds * 0.6)); }
+for (const id of ['hookStyle', 'hookSound', 'hookColor']) onChoice(id, (v) => { change((s) => { s.hook[id.slice(4).toLowerCase()] = v; }); if (id === 'hookSound' || v === 'flash') playHook(); else if (v !== 'none') { P.stop(); showWords(); } });
+onChoice('hookSpeed', (v) => { change((s) => { s.hook.speed = Number(v); }); playHook(); });
+for (const id of ['hookVolume', 'hookLine', 'hookSeconds']) onSlide(id, (s, v) => { s.hook[id.slice(4).toLowerCase()] = v; });
+$('hookLine').addEventListener('input', () => { showWords(); });
+function playHook() { if (!hook) return; P.stop(); P.pos = 0; P.start(Math.min(full(), hookLength(hook) + 1)); }
+$('hookPlay').onclick = playHook;
+$('hookOwn').onchange = () => change((s) => { s.hook.own = $('hookOwn').value; });
+$('hookReset').onclick = () => change((s) => { s.hook.edits = {}; });
+/** The end card's look is kept for the next video. */
+const changeOutro = (fn, options) => { change((s) => fn(s.outro), options); remember('outro', S.outro); };
+const playOutro = () => { if (!outro) return; P.stop(); P.pos = Math.max(0, D.totalOf(keep) - 1); P.start(); };
+$('outroOn').onchange = (e) => { changeOutro((o) => { o.on = e.target.checked; }); if (outro) playOutro(); };
+onChoice('outroPreset', (v) => { changeOutro((o) => { o.preset = v; }); if (v !== 'own' || S.outro.text2) playOutro(); });
+onChoice('outroSize', (v) => changeOutro((o) => { o.size = Number(v); }));
+onChoice('outroDark', (v) => changeOutro((o) => { o.dark = v === '1'; }));
+for (const id of ['outroText1', 'outroText2']) $(id).onchange = () => { const v = $(id).value; changeOutro((o) => { o[id.slice(5).toLowerCase()] = v; }); P.seek(D.totalOf(keep) + 0.01); };
+onSlide('outroSeconds', (s, v) => { s.outro.seconds = v; }); $('outroSeconds').addEventListener('change', () => remember('outro', S.outro));
+$('outroPlay').onclick = playOutro;
+onChoice('musicLevel', (v) => change((s) => { s.music.level = v; }));
+$('musicStart').oninput = () => { songStop(); $('musicStartV').textContent = clockText(Number($('musicStart').value)); };
+$('musicStart').onchange = async () => {
+  const start = Number($('musicStart').value);
+  if (await ensureSong({ ...S.music, start })) change((s) => { s.music.start = start; }); else drawEnds();
+};
+$('musicHear').onclick = () => songPlay(S.music.id, S.music.name, S.music.start);
+$('musicOff').onclick = () => { songStop(); change((s) => { s.music = { ...s.music, id: null, start: 0 }; }); };
+$('musicRepeat').onchange = (e) => change((s) => { s.music.repeat = e.target.checked; });
+$('musicFind').oninput = drawSongs;
+$('musicFolder').onclick = () => { if (!phone?.musicPick) return toast('Choosing a folder works in the Android app.'); const e = phone.musicPick(); if (e) toast(`The folder could not be chosen: ${e}`); };
 $('goSubs').onclick = () => openTab('subs');
 $('transcribe').onclick = transcribe;
 $('packGet').onclick = () => { const e = phone.packGet(toEnglish()); toast(e ? `The download could not be opened: ${e}` : 'When the download has finished, come back and press Choose the file.'); };
@@ -872,8 +1112,10 @@ $('packRemove').onclick = () => phone.packRemove(toEnglish());
 $('forget').onclick = () => { const all = remembered('spellings') || {}; delete all[written()]; remember('spellings', all); draw(); };
 $('next').onclick = () => openTab(STEPS[STEPS.findIndex(([name]) => name === tool) + 1][0]);
 // Correcting a line needs the room of the video too, like typing the script.
-$('scriptList').addEventListener('focusin', (e) => { if (e.target.matches('.edit input')) { clearTimeout(typing); document.body.classList.add('typing'); } });
-$('scriptList').addEventListener('focusout', (e) => { if (e.target.matches('.edit input')) typing = setTimeout(() => document.body.classList.remove('typing'), 300); });
+const TYPED = 'input:not([type]), input[type=text]';
+$('panels').addEventListener('focusin', (e) => { if (e.target.matches(TYPED)) { clearTimeout(typing); document.body.classList.add('typing'); } });
+$('panels').addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.matches('input[type=text]')) e.target.blur(); });
+$('panels').addEventListener('focusout', (e) => { if (e.target.matches(TYPED)) typing = setTimeout(() => document.body.classList.remove('typing'), 300); });
 $('subsOn').onchange = (e) => change((s) => { s.subs = e.target.checked; });
 for (const id of ['subSize', 'subCount', 'punchSize']) onSlide(id, (s, v) => { s[id] = v; });
 onChoice('subPlain', (v) => change((s) => { s.subPlain = v === '1'; }));
@@ -911,13 +1153,14 @@ $('export').onclick = save;
 $('share').onclick = () => phone?.share();
 new ResizeObserver(() => { if (V) { layoutFrame(); line.draw(); } }).observe($('stage'));
 new ResizeObserver(() => { if (V) line.draw(); }).observe($('line'));
-window.onHide = () => { if (P.playing) { P.stop(); P.show(true); } };       // also called by Android when the app is left
+window.onHide = () => { songStop(); if (P.playing) { P.stop(); P.show(true); } };       // also called by Android when the app is left
 document.addEventListener('visibilitychange', () => { if (document.hidden) window.onHide(); });
 /** Android's Back button: true means the app dealt with it. */
 window.onBack = () => {
   if (document.body.classList.contains('typing')) { document.activeElement.blur(); return true; }
   if (!$('busy').hidden) { if (!$('busyCancel').hidden) $('busyCancel').click(); return true; }
   if (P.playing) { P.stop(); return true; }
+  if (solo) { songStop(); return true; }
   if (document.body.classList.contains('full')) { document.body.classList.remove('full'); return true; }
   if (own) { $('selCancel').click(); return true; }
   if (pick) { choosePick(null); return true; }
