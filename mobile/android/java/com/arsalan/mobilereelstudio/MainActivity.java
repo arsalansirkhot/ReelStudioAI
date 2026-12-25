@@ -55,6 +55,8 @@ public class MainActivity extends Activity {
     private static boolean restarted;
     /** The page asked for the video of last time, so the picker is not needed. */
     private volatile boolean sameVideo;
+    /** The picker that is open is for a video, and not for a script or a word list. */
+    private boolean forVideo;
     private ValueCallback<Uri[]> picker;
     private Speech speech, english;
     /** The pack the person is choosing a file for. */
@@ -118,7 +120,7 @@ public class MainActivity extends Activity {
         }
         if (request != PICK_VIDEO || picker == null) return;
         Uri uri = result == RESULT_OK && data != null ? data.getData() : null;
-        if (uri != null) keepVideo(uri);
+        if (uri != null && forVideo) keepVideo(uri);
         picker.onReceiveValue(uri == null ? null : new Uri[] {uri});
         picker = null;
     }
@@ -138,8 +140,6 @@ public class MainActivity extends Activity {
 
     /** Remembers the video that was opened, so that the work can be continued later without choosing it again. */
     private void keepVideo(Uri video) {
-        String type = getContentResolver().getType(video);
-        if (type != null && type.startsWith("text")) return;                // a script
         String old = getPreferences(MODE_PRIVATE).getString("video", null);
         try {
             getContentResolver().takePersistableUriPermission(video, Intent.FLAG_GRANT_READ_URI_PERMISSION);
@@ -238,6 +238,7 @@ public class MainActivity extends Activity {
                 if (video == null) tell("onLost", new JSONObject());
                 return true;
             }
+            forVideo = wanted(params).startsWith("video");
             // This picker, unlike the simpler one, lets the app open the same video again later.
             Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(wanted(params))
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
@@ -254,7 +255,8 @@ public class MainActivity extends Activity {
     /** The page asks for a video, or for a text file when a script is opened. */
     private static String wanted(WebChromeClient.FileChooserParams params) {
         String[] types = params.getAcceptTypes();
-        return types.length > 0 && types[0].startsWith("text") ? "text/*" : "video/*";
+        String first = types.length > 0 ? types[0] : "";
+        return first.startsWith("text") ? "text/*" : first.startsWith("application") ? "*/*" : "video/*";   // phones do not agree on the type of a .json file
     }
 
     private class Pages extends WebViewClient {

@@ -1,6 +1,7 @@
 import * as D from './dsp.js';
 import { drawBackdrop, filterAt, outputSize, place, ratioOf, turned, turning } from './frame.js';
-import { FONTS, current, drawText, punchPlan, shift, spoken, subtitlePlan, wordKey, wordsOf } from './text.js';
+import { readDesktop } from './words.js';
+import { FONTS, current, saidAt, drawText, punchPlan, shift, spoken, subtitlePlan, wordKey, wordsOf } from './text.js';
 import { alike, retype, skeleton } from './transcript.js';
 import { Picture } from './picture.js';
 import { Timeline } from './timeline.js';
@@ -52,7 +53,7 @@ const defaults = () => ({
   steady: { on: false, strength: 'balanced' },
   likeness: 0.7, accepted: [], kept: [], manual: [], zoomMode: 'other', flips: [], zoomStyle: 'slow', amount: 15, focus: 35, size: 1080, mono: [],
   turn: 0, shape: 'original', fill: true, move: 50, script: { text: '', language: remembered('language') || 'kokni', into: remembered('into') || 'same', heard: false, lines: [], takes: [], notes: [] },
-  subs: true, subSize: 0, subCount: 4, subPlain: true, subAt: { ...HOME.sub },
+  subs: true, subSize: 0, subCount: 4, subPlain: true, subHot: 'color', subHotColor: '#FFD84A', subAt: { ...HOME.sub },
   chosen: [], punchSize: 16, punchAt: { ...HOME.punch }, punchPlaces: {}, punchEach: false, times: {},
   hook: { style: 'none', speed: 1, sound: 'shutter', volume: 60, seconds: 2.5, line: 47, color: '#A9D3DF', edits: {}, own: '' },
   outro: { preset: 'follow', text1: '', text2: '', seconds: 1.5, size: 1, dark: false, ...remembered('outro'), on: false },
@@ -108,7 +109,7 @@ function planText() {
   text = {
     subs: S.subs ? subtitlePlan(S.script, keep, { count: S.subCount, plain: S.subPlain, times: S.times }) : [],
     punches: punchPlan(S.script, keep, S.chosen, S.punchPlaces, S.punchAt, S.times),
-    subAt: S.subAt, subSize: S.subSize, punchSize: S.punchSize,
+    subAt: S.subAt, subSize: S.subSize, punchSize: S.punchSize, hot: S.subHot === 'none' ? null : { style: S.subHot, color: S.subHotColor },
   };
 }
 
@@ -339,7 +340,7 @@ let shown = '', boxes = {};
 /** Draws the subtitles and punch words for this moment, only when they change. */
 function showText() {
   const c = $('text'), ok = text && !P.only && !P.ended && !(hook?.style === 'intro' && P.pos < hook.seconds);   // the intro has its own words
-  const id = ok ? JSON.stringify([current(text.subs, P.pos)?.text, current(text.punches, P.pos), text.subAt, text.subSize, text.punchSize, c.width, c.height]) : '-';
+  const sub = ok && current(text.subs, P.pos), id = ok ? JSON.stringify([sub?.text, sub && text.hot && [text.hot, saidAt(sub, P.pos)], current(text.punches, P.pos), text.subAt, text.subSize, text.punchSize, c.width, c.height]) : '-';
   if (id === shown) return;
   shown = id;
   const g = c.getContext('2d');
@@ -575,7 +576,7 @@ function drawTextTabs() {
   if (!ready) return;
   $('subsOn').checked = S.subs;
   for (const [id, unit] of [['subSize', '%'], ['subCount', ''], ['punchSize', '%']]) { $(id).value = S[id]; $(`${id}V`).textContent = `${S[id]}${unit}`; }
-  choose('subPlain', S.subPlain ? 1 : 0); choose('punchEach', S.punchEach ? 1 : 0);
+  choose('subHot', S.subHot); choose('subHotColor', S.subHotColor); $('subHotColor').hidden = S.subHot === 'none'; choose('subPlain', S.subPlain ? 1 : 0); choose('punchEach', S.punchEach ? 1 : 0);
   $('wordList').replaceChildren(...lines.map((line, n) => {
     const box = document.createElement('div'), mine = takes.filter((t) => t.line === n);
     box.className = 'words';
@@ -780,6 +781,10 @@ function drawScript() {
   $('packBox').hidden = pack; $('transcribe').hidden = !pack; $('packRemove').hidden = !phone || !pack;
   $('transcribe').textContent = abroad ? 'Write subtitles in English' : `Transcribe in ${name}${S.script.heard ? ' again' : ''}`;
   $('scriptMatch').hidden = !text.trim();
+  const mine = remembered('desktopWords')?.[language];
+  $('wordsBox').hidden = language === 'english' || abroad;
+  $('wordsNote').textContent = mine ? `${Object.keys(mine.usual).length} words and ${Object.keys(mine.fixes).length} corrections from ${mine.reels} ${mine.reels === 1 ? 'reel' : 'reels'} are in use for ${name}. Transcribe again to use them.` : `The desktop app has learnt how you spell ${name}. Copy the file my_spellings.json from its folder to this phone and choose it here.`;
+  $('wordsOpen').textContent = mine ? 'Update them from the desktop app' : 'Add the words from the desktop app';
   const learned = Object.keys(spellings()).length;
   $('forget').hidden = !learned; $('forget').textContent = `Forget ${learned} learned ${learned === 1 ? 'spelling' : 'spellings'}`;
   if (S.script.heard) return drawHeard();
@@ -895,7 +900,7 @@ async function transcribe() {
     }
     busy('Placing every word…');
     const pauses = edit.slice(1).map(([from], k) => ({ at: D.srcToOut(from, edit), length: from - edit[k][1] }));
-    const { lines } = await run('transcript', { pcm, heard, script: text, language, abroad, fixes: remembered('spellings')?.[abroad ? 'english' : language] || {}, pauses }, tick);
+    const { lines } = await run('transcript', { pcm, heard, script: text, language, abroad, desktop: abroad ? null : remembered('desktopWords')?.[language], fixes: remembered('spellings')?.[abroad ? 'english' : language] || {}, pauses }, tick);
     // From the edited sound back to the original video, inside the part where the word begins.
     const place = (w) => {
       const mid = D.outToSrc((w.from + w.to) / 2, edit), [a, b] = edit.find(([x, y]) => mid >= x && mid < y) || edit[edit.length - 1];
@@ -1291,6 +1296,7 @@ $('panels').addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.targ
 $('panels').addEventListener('focusout', (e) => { if (e.target.matches(TYPED)) typing = setTimeout(() => document.body.classList.remove('typing'), 300); });
 $('subsOn').onchange = (e) => change((s) => { s.subs = e.target.checked; });
 for (const id of ['subSize', 'subCount', 'punchSize']) onSlide(id, (s, v) => { s[id] = v; });
+for (const id of ['subHot', 'subHotColor']) onChoice(id, (v) => change((s) => { s[id] = v; }));
 onChoice('subPlain', (v) => change((s) => { s.subPlain = v === '1'; }));
 onChoice('punchEach', (v) => change((s) => { s.punchEach = v === '1'; }));
 $('resetPlaces').onclick = () => change((s) => { s.subAt = { ...HOME.sub }; s.punchAt = { ...HOME.punch }; s.punchPlaces = {}; });
@@ -1320,6 +1326,16 @@ $('textFile').onchange = async () => {
   if (f.size > 200000) return toast('This file is too large for a script. Choose a plain .txt file.');
   const text = await readText(f);
   change((s) => { s.script.text = text; });
+};
+$('wordsOpen').onclick = () => $('wordsFile').click();
+$('wordsFile').onchange = async () => {
+  const f = $('wordsFile').files[0]; $('wordsFile').value = '';
+  if (!f) return;
+  try {
+    if (f.size > 20e6) throw new Error('it is too large');
+    localStorage.setItem('desktopWords', JSON.stringify(readDesktop(await readText(f))));
+    draw(); toast('The words are on your phone now. Transcribe again to use them.');
+  } catch (e) { console.error(e); toast(`The words could not be read: ${e instanceof SyntaxError ? 'this is not the my_spellings.json of the desktop app' : e.message}.`); }
 };
 $('scriptMatch').onclick = matchScript;
 $('export').onclick = save;

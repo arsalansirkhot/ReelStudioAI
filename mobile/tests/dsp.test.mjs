@@ -107,6 +107,18 @@ console.log('cleaning ok');
   assert.equal(heardAll.map((w) => w.text).join(' '), `${line} mala bhuk laagli`);        // other speech is left alone
   heardAll.forEach((w, k) => assert.ok(w.to > w.from && (!k || w.from >= heardAll[k - 1].to - 0.05)));
 }
+{
+  const M = await import('../web/words.js');
+  const file = { profiles: { Kokni: { projects: { a: { text: 'Aamchya gaavan khoop zaada hayt. gaavan', pairs: { 'gaon\tgaavan': 2, 'main\tmi': 1, 'main\tmain': 3, 'jannatmada\tJannat manda': 1 } } }, manual: { 'आहे': 'haay' }, blocked_keys: [], extra_words: 'Dapoli' }, Hindi: {} } };
+  const { kokni, hindi } = M.readDesktop(JSON.stringify(file));
+  assert.deepEqual(kokni.fixes, { gaon: 'gaavan', jannatmada: 'Jannat manda', 'आहे': 'haay' }); assert.equal(hindi.reels, 0);
+  assert.equal(M.mySpelling('खूप,', kokni.usual), 'khoop,'); assert.equal(M.mySpelling('डापोली', kokni.usual), 'Dapoli'); assert.equal(M.mySpelling('video', kokni.usual), 'video');
+  const fixed = M.useFixes([{ text: 'aahe', raw: 'आहे', from: 0, to: 1 }, { text: 'jannatmada.', from: 1, to: 2 }, { text: 'gaon', script: true, from: 2, to: 3 }, { text: 'mi', from: 3, to: 4 }], kokni.fixes);
+  assert.deepEqual(fixed.map((w) => w.text), ['haay', 'Jannat', 'manda.', 'gaon', 'mi']); near(fixed[2].to, 2);
+  assert.throws(() => M.readDesktop('{}'));
+  const X = await import('../web/text.js'), sub = X.subtitlePlan({ heard: true, lines: ['ek don teen'], takes: [{ line: 0, words: [[0, 1, 1.4], [1, 1.5, 2], [2, 2, 2.5]] }] }, [[0, 5]], { count: 4, plain: true })[0];
+  assert.deepEqual([0.5, 1.2, 1.7, 2.1, 3].map((t) => X.saidAt(sub, t)), [-1, 0, 1, 2, -1]);
+}
 console.log('transcript ok');
 {
   const M = await import('../web/music.js'), H = await import('../web/hook.js');

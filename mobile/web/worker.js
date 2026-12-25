@@ -2,6 +2,7 @@ import { CLEANING, FRAME, RATE, peaks, pieces, to16k, levels, speechThreshold, f
 import { createVoice, matchScript, readAloud, sentences, timeWords } from './script.js';
 import { followScript, isEnglish, roman, splitLines, takeOver, unstick } from './transcript.js';
 import { wordsOf } from './text.js';
+import { mySpelling, useFixes } from './words.js';
 import { DeepFilter } from './vendor/deepfilter.mjs';
 
 let voice;
@@ -25,7 +26,7 @@ const jobs = {
   /** The edited sound in pieces for the speech engine. */
   cutUp: ({ pcm, most }) => ({ parts: pieces(levels(pcm), pcm.length / RATE, most).map(([from, to]) => ({ from, to, data: to16k(pcm.subarray(from * RATE, to * RATE)) })) }),
   /** heard: [{from, to, text, lang}] for each piece. Gives lines of words with their times in the edited sound. */
-  async transcript({ pcm, heard, script, language, abroad, fixes, pauses }, tick) {
+  async transcript({ pcm, heard, script, language, abroad, fixes, desktop, pauses }, tick) {
     // English made from Kokni or Hindi: only a script in English can help with it, and its words are not in the sound.
     if (abroad) { language = 'english'; if (!isEnglish(script)) script = ''; }
     const say = await speaker(), wanted = wordsOf(script).map((w) => (language === 'english' ? w : roman(w))), all = [];
@@ -38,9 +39,9 @@ const jobs = {
       const texts = said.flatMap(wordsOf), times = time(texts.join(' '));
       let k = 0;
       for (const line of said) {
-        let words = wordsOf(line).map((text) => { const [from, to] = times[k++] || [0, 0]; return { text: language === 'english' ? text : roman(text), from: part.from + from, to: part.from + to }; });
+        let words = wordsOf(line).map((text) => { const [from, to] = times[k++] || [0, 0]; return { text: language === 'english' ? text : mySpelling(text, desktop?.usual), raw: text, from: part.from + from, to: part.from + to }; });
         const script = wanted.length ? followScript(words, wanted) : { words, used: false };
-        words = script.words.map((w) => ({ ...w, text: w.script ? w.text : w.text.replace(/[\p{L}\p{M}\p{N}'’-]+/u, (bare) => fixes[bare.toLowerCase()] || bare) }));
+        words = (desktop ? useFixes(script.words, desktop.fixes) : script.words).map((w) => ({ ...w, text: w.script ? w.text : w.text.replace(/[\p{L}\p{M}\p{N}'’-]+/u, (bare) => fixes[bare.toLowerCase()] || bare) }));
         words[words.length - 1].last = true;
         all.push(...words);
       }

@@ -60,7 +60,7 @@ export function subtitlePlan(script, keep, { count, plain, times = {} }) {
   return byHand(groups.map((g, i) => {
     const from = g.words[0].from, end = g.words[g.words.length - 1].to + 0.25, next = groups[i + 1]?.words[0].from ?? totalOf(keep);
     const text = g.words.map((w) => (plain ? bare(w.text).toLowerCase() : w.text)).join(' ');
-    return { id: nameOf(g.words[0], g.words[g.words.length - 1]), line: g.words[0].line, text, from, to: next - end < 0.6 ? next : end };
+    return { id: nameOf(g.words[0], g.words[g.words.length - 1]), line: g.words[0].line, text, said: g.words.map((w) => [w.from, w.to]), from, to: next - end < 0.6 ? next : end };
   }), times, keep);
 }
 
@@ -91,8 +91,15 @@ function wrap(ctx, text, max) {
   return lines;
 }
 
+/** Which word of a subtitle is being said: the last one that has begun, until shortly after it ends. -1 for none. */
+export function saidAt(sub, t) {
+  const k = sub.said.findLastIndex(([from]) => t >= from);
+  return k >= 0 && t < sub.said[k][1] + 0.3 ? k : -1;
+}
+const bright = (hex) => { const [r, g, b] = [1, 3, 5].map((k) => parseInt(hex.slice(k, k + 2), 16)); return 0.3 * r + 0.59 * g + 0.11 * b > 140; };
+
 /** Draws one text around its place and returns its box, or nothing when there is no text. */
-function block(ctx, w, h, text, at, { font, px, max, color, shadow, gap, oneLine }) {
+function block(ctx, w, h, text, at, { font, px, max, color, shadow, gap, oneLine, hot }) {
   ctx.font = fontAt(font, px);
   const lines = oneLine ? [text] : wrap(ctx, text, max);
   let wide = Math.max(...lines.map((l) => ctx.measureText(l).width));
@@ -103,18 +110,34 @@ function block(ctx, w, h, text, at, { font, px, max, color, shadow, gap, oneLine
   ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
   ctx.shadowColor = shadow; ctx.shadowBlur = px * 0.14; ctx.shadowOffsetX = 0; ctx.shadowOffsetY = px * 0.05;
   ctx.fillStyle = color;
-  lines.forEach((l, i) => ctx.fillText(l, x, y - bh + tall + i * step));
+  let seen = 0;
+  lines.forEach((l, i) => {
+    const base = y - bh + tall + i * step, words = l.split(' '), k = hot ? hot.k - seen : -1;
+    seen += words.length;
+    if (!words[k]) return ctx.fillText(l, x, base);
+    // The word that is being said: in its own colour, or on a coloured box
+    const from = x - ctx.measureText(l).width / 2, before = words.slice(0, k).join(' ') + (k ? ' ' : ''), at = from + ctx.measureText(before).width, wide = ctx.measureText(words[k]).width;
+    if (hot.style === 'box') {
+      const pad = px * 0.16;
+      ctx.fillStyle = hot.color; ctx.beginPath(); ctx.roundRect(at - pad, base - px * 0.86, wide + 2 * pad, px * 1.18, px * 0.22); ctx.fill();
+    }
+    ctx.textAlign = 'left';
+    ctx.fillStyle = color; ctx.fillText(before, from, base); ctx.fillText(words.slice(k + 1).join(' '), at + ctx.measureText(`${words[k]} `).width, base);
+    if (hot.style === 'box') ctx.shadowColor = 'transparent';
+    ctx.fillStyle = hot.style === 'box' ? (bright(hot.color) ? '#111' : '#fff') : hot.color; ctx.fillText(words[k], at, base);
+    ctx.textAlign = 'center'; ctx.fillStyle = color; ctx.shadowColor = shadow;
+  });
   ctx.shadowColor = 'transparent'; ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;
   return { x: x - bw, y: y - bh, w: bw * 2, h: bh * 2 };
 }
 
 /**
- * text: {subs, punches, subAt, subSize, punchSize}; sizes are percent of the frame's width.
+ * text: {subs, punches, subAt, subSize, punchSize, hot: {style, color} for the word being said, or null}; sizes are percent of the frame's width.
  * Returns the boxes that were drawn, for dragging: {sub, punch}.
  */
 export function drawText(ctx, w, h, t, text) {
   const sub = current(text.subs, t), punch = current(text.punches, t), boxes = {};
-  if (sub) boxes.sub = block(ctx, w, h, sub.text, text.subAt, { font: SUB_FONT, px: w * text.subSize / 100, max: w * 0.9, color: '#fff', shadow: 'rgb(0 0 0 / .75)', gap: 1.3 });
+  if (sub) boxes.sub = block(ctx, w, h, sub.text, text.subAt, { font: SUB_FONT, px: w * text.subSize / 100, max: w * 0.9, color: '#fff', shadow: 'rgb(0 0 0 / .75)', gap: 1.3, hot: text.hot && { ...text.hot, k: saidAt(sub, t) } });
   if (punch) {
     const hindi = /\p{Script=Devanagari}/u.test(punch.text);
     boxes.punch = { ...block(ctx, w, h, punch.text, punch.at, { font: hindi ? PUNCH_HINDI : PUNCH_FONT, px: w * text.punchSize / 100, max: w * 0.72, color: '#d31b20', shadow: 'rgb(0 0 0 / .45)', gap: 1.1, oneLine: true }), key: punch.key };

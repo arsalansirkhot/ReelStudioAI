@@ -135,6 +135,11 @@
       <p class="note">The app writes down what you say, and uses your script for the spelling and for names.</p>
       <textarea id="scriptText" rows="4" aria-label="Your script" placeholder="Paste your script here, or leave this empty."></textarea>
       <button id="scriptOpen" class="wide">Open .txt file</button>
+      <div id="wordsBox">
+        <h2>Words from the desktop app</h2>
+        <p class="note" id="wordsNote"></p>
+        <button id="wordsOpen" class="wide"></button>
+      </div>
       <div id="packBox" hidden>
         <h2 id="packTitle"></h2>
         <p class="note" id="packNote"></p>
@@ -152,6 +157,13 @@
         <p class="note">Drag the subtitles on the video to place them.</p>
         <label class="slide"><span>Subtitle size <b id="subSizeV"></b></span><input type="range" id="subSize" min="2.5" max="10" step="0.1"></label>
         <label class="slide"><span>Words at a time <b id="subCountV"></b></span><input type="range" id="subCount" min="1" max="8" step="1"></label>
+        <h2>The word you are saying</h2>
+        <div class="choices" id="subHot" role="radiogroup" aria-label="The word you are saying">
+          <button data-v="none">No highlight</button><button data-v="color">Colour</button><button data-v="box">Box</button>
+        </div>
+        <div class="swatches" id="subHotColor" role="radiogroup" aria-label="Colour of the highlight">
+          <button data-v="#FFD84A" style="background: #ffd84a" aria-label="Yellow"></button><button data-v="#E5342B" style="background: #e5342b" aria-label="Red"></button><button data-v="#5CE08A" style="background: #5ce08a" aria-label="Green"></button><button data-v="#5CC8FF" style="background: #5cc8ff" aria-label="Blue"></button><button data-v="#FF8A3D" style="background: #ff8a3d" aria-label="Orange"></button><button data-v="#FFFFFF" style="background: #fff" aria-label="White"></button>
+        </div>
         <div class="choices" id="subPlain" role="radiogroup" aria-label="Letters in the subtitles">
           <button data-v="1">small letters, no marks</button><button data-v="0">As written</button>
         </div>
@@ -283,6 +295,7 @@
 </div></div>
 <div id="toast" role="status" hidden></div>
 <input type="file" id="file" accept="video/*" hidden>
+<input type="file" id="wordsFile" accept="application/json,.json" hidden>
 <input type="file" id="textFile" accept="text/plain,.txt" hidden>
 <script type="module" src="app.js"></script>
 </body>
