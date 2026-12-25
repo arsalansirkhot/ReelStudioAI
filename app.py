@@ -152,6 +152,11 @@ try:
     import clean_audio_preset
 except Exception:
     clean_audio_preset = None
+# Stabilise add-on: stabilise_preset.py (takes the shake out of handheld video), right after Clean audio.
+try:
+    import stabilise_preset
+except Exception:
+    stabilise_preset = None
 
 STEPS = ["Remove pauses", "Remove repeats", "Subtitles", "basictemplate"]
 SUBS_IDX = 3  # the basictemplate step (zoom, captions style, title; its footer exports with those settings)
@@ -169,6 +174,9 @@ if talking1_preset and visualhook_preset and outro_preset:
     STEPS.append("Outro")
 if addaudio_preset:
     STEPS.append("Add audio")
+if stabilise_preset:  # Stabilise add-on: after Clean audio, before Remove pauses
+    STEPS.insert(0, "Stabilise")
+    SUBS_IDX += 1
 if clean_audio_preset:  # Clean-audio add-on: first step, so every later step shifts by one
     STEPS.insert(0, "Clean audio")
     SUBS_IDX += 1
@@ -3519,6 +3527,8 @@ def _section_footer(project_dir, project, idx, next_label):
         parts.append("noise reduction: on")
     if project.get("audio_clean"):
         parts.append("audio cleaned: yes")
+    if project.get("stabilise"):
+        parts.append("stabilised: yes")
     st.caption("Export includes: " + " · ".join(parts))
     size_px, fit_val = format_choice(project_dir, project, f"sf{idx}", show=idx != SUBS_IDX)
     if idx == SUBS_IDX:
@@ -3613,6 +3623,8 @@ if talking1_preset and visualhook_preset and outro_preset:  # Outro add-on
     SECTIONS.append((lambda pdir_, pdata_: outro_preset.step(pdir_, pdata_, globals()), None))
 if addaudio_preset:  # Add-audio add-on: the last tab
     SECTIONS.append((lambda pdir_, pdata_: addaudio_preset.step(pdir_, pdata_, globals()), None))
+if stabilise_preset:  # Stabilise add-on: after Clean audio, as in STEPS
+    SECTIONS.insert(0, (lambda pdir_, pdata_: stabilise_preset.step(pdir_, pdata_, globals()), None))
 if clean_audio_preset:  # Clean-audio add-on: first step, with its own export / continue buttons
     SECTIONS.insert(0, (lambda pdir_, pdata_: clean_audio_preset.step(pdir_, pdata_, globals()), None))
 MERGE_IDX = -1

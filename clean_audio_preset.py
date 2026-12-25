@@ -96,6 +96,13 @@ def original_video(project):
     return project.get("video_file_original") or project["video_file"]
 
 
+def picture_video(project_dir, project):
+    """The file whose picture is used: the steady one when the Stabilise step made it (its sound is the original)."""
+    if project.get("stabilise") and (project_dir / "video_stable.mp4").exists():
+        return "video_stable.mp4"
+    return original_video(project)
+
+
 # ------------------------------------------------------------------ preview (a short piece, before vs after)
 def make_preview(project_dir, project, A, start, atten):
     orig = project_dir / original_video(project)
@@ -150,7 +157,7 @@ def apply_clean(project_dir, project, A, strength):
     clean_wav(A, project_dir / orig, wav, atten)
     tmp = project_dir / "video_clean_tmp.mp4"
     # picture copied untouched; cleaned audio as high-quality AAC so later re-encodes lose nothing audible
-    A["run_ffmpeg"](["-i", str(project_dir / orig), "-i", str(wav), "-map", "0:v:0", "-map", "1:a:0",
+    A["run_ffmpeg"](["-i", str(project_dir / picture_video(project_dir, project)), "-i", str(wav), "-map", "0:v:0", "-map", "1:a:0",
                      "-c:v", "copy", "-c:a", "aac", "-b:a", "320k", "-ac", "2", "-movflags", "+faststart", str(tmp)])
     tmp.replace(project_dir / CLEAN_VIDEO)
     project["video_file_original"] = orig
@@ -166,7 +173,7 @@ def apply_clean(project_dir, project, A, strength):
 
 def undo_clean(project_dir, project, A):
     orig = original_video(project)
-    project["video_file"] = orig
+    project["video_file"] = picture_video(project_dir, project)
     _swap_proxy_audio(project_dir, project, A, project_dir / orig)
     project.pop("audio_clean", None)
     _refresh_derived(project_dir, project, A)
