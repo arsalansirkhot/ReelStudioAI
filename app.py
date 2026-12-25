@@ -157,6 +157,11 @@ try:
     import stabilise_preset
 except Exception:
     stabilise_preset = None
+# New style add-on: new_style.py, the MobileReelStudio editor on the laptop screen, chosen at the top of the page.
+try:
+    import new_style
+except Exception:
+    new_style = None
 
 STEPS = ["Remove pauses", "Remove repeats", "Subtitles", "basictemplate"]
 SUBS_IDX = 3  # the basictemplate step (zoom, captions style, title; its footer exports with those settings)
@@ -3711,6 +3716,8 @@ if extract_audio_preset:  # Extract-audio add-on: works without a project, befor
 
 
 # ================================================================ main script
+if new_style:  # Old or new editing style; the new one opens in place of this page
+    new_style.switch(st)
 projects = list_projects()
 label_to_dir = {}
 for folder, d in projects:

@@ -20,3 +20,4 @@ remotion/
 extract_audio_folder.txt
 add_audio_folder.txt
 *.bak_before_*
+new_style_data/

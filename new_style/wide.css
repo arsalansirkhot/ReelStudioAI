@@ -1,0 +1,39 @@
+/* The mobile editor on a laptop screen: tools down the left side, their settings next to them, the video as large as it
+   can be. wide.js adds #styles, #hint, the class "tall" (upright video) and aria-current. Narrow windows keep the phone's look. */
+.styles { width: 232px; margin: 0; border-radius: 14px; background: var(--panel); } .styles button { min-height: 36px; border-radius: 10px; font-size: 14px; }
+#editor .styles, #hint { display: none; }
+#start .styles { position: fixed; top: 12px; left: 24px; }
+@media (min-width: 1000px) and (min-aspect-ratio: 13/10) {
+  #start { max-width: 520px; }
+  #editor { padding: 0; column-gap: 0; grid-template: 60px minmax(0, 1fr) auto auto / 96px 400px minmax(0, 1fr); }
+  #editor.tall { grid-template-columns: 96px minmax(0, 1fr) minmax(340px, 32vw); }
+  header { display: flex; grid-area: 1 / 1 / 2 / 4; border-bottom: 1px solid var(--line); padding: 0 16px 0 24px; gap: 16px; }
+  #close, #length, #save { margin: 0; }
+  #close { order: 2; width: auto; padding: 0 16px; border-radius: 20px; min-height: 40px; background: var(--raised); }
+  #close::after { content: "Open another video"; } #close .i { display: none; }
+  #length { order: 3; margin-left: auto; } #length small { display: inline; } #save { order: 4; min-width: 96px; }
+  #editor .styles { display: flex; order: 1; }
+  #bottom, .open #bottom { display: contents; }
+  #tools, #tools[hidden] { display: flex !important; grid-area: 2 / 1 / 5 / 2; flex-direction: column; height: auto; padding: 8px 6px; gap: 0; border-right: 1px solid var(--line); overflow: hidden auto; }
+  #tools button { flex: 1 0 50px; max-height: 68px; border-radius: 12px; font-size: 13px; gap: 3px; }
+  #tools button:hover, .choices button:hover, li button:hover, .words button:hover { background: var(--raised); }
+  #tools button[aria-current] { background: var(--raised); }
+  #sheet, #hint, #pickBar { grid-area: 2 / 2 / 5 / 3; margin: 0; border-radius: 0; border-right: 1px solid var(--line); height: auto; min-height: 0; background: var(--panel); }
+  .tall #sheet, .tall #hint, .tall #pickBar { grid-area: 2 / 2 / 3 / 3; border-right: 0; }
+  #hint { display: block; padding: 20px 24px; color: var(--soft); } .open #hint, #pickBar:not([hidden]) ~ #hint { display: none; }
+  #sheetTop { padding: 12px 12px 4px 24px; } #sheetTitle { font-size: 20px; } #sheetDone { display: none; } #next { padding: 0 12px; }
+  #panels { padding: 4px 24px 24px; } .tall #panels > section { max-width: 760px; }
+  #stage { grid-area: 2 / 3 / 3 / 4; margin: 16px 24px 4px; }
+  #clock { display: grid; grid-area: 3 / 3; padding: 6px 16px; }
+  #steps, #time { grid-area: auto; padding: 0; } #time { justify-content: flex-end; }
+  #play { grid-area: auto; justify-self: auto; margin: 0; }
+  #turns, .open #turns { grid-area: 2 / 3 / 3 / 4; place-self: end; flex-direction: column; padding: 0 12px 4px; }
+  #line { grid-area: 4 / 3 / 5 / 4; padding: 0; margin-bottom: 8px; }
+  .tall #stage { grid-area: 2 / 3 / 4 / 4; margin: 16px 20px 0; } .tall #clock { grid-area: 4 / 3; align-self: end; padding: 10px 16px; }
+  .tall #turns, .open .tall #turns { grid-area: 2 / 3 / 4 / 4; }
+  .tall #line { grid-area: 3 / 2 / 5 / 3; margin: 0; border-top: 1px solid var(--line); }
+  .tall #stage::before { content: ""; position: absolute; inset: -16px auto -80px -20px; border-left: 1px solid var(--line); }
+  #pickBar > div { flex: none; flex-direction: column; padding: 16px; gap: 6px; } #pickBar button { flex: none; flex-direction: row; justify-content: flex-start; min-height: 48px; font-size: 15px; padding: 0 14px; gap: 12px; }
+  .full #editor { grid-template: minmax(0, 1fr) auto / minmax(0, 1fr); } .full #bottom, .full #line, .full header, .full #turns { display: none; }
+  .full #stage, .full .tall #stage { grid-area: 1 / 1; margin: 12px; } .full .tall #stage::before { display: none; } .full #clock, .full .tall #clock { grid-area: 2 / 1; } .full #steps, .full #play { grid-row: auto; }
+}
