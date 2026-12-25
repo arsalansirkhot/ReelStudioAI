@@ -32,7 +32,7 @@ REMOTION_DIR = Path(os.environ.get("REELSTUDIO_REMOTION_DIR")
 COMPOSITION = "Talking1"
 SOURCE_NAME = "talking1_source.mp4"
 COLOURS = ["white", "red", "cream"]
-FORMATS = {"9:16 · Reels": "9:16", "1:1 · Square": "1:1", "Same as the video": "source"}
+FORMATS = {"9:16 · Reels": "9:16", "4:5 · Instagram feed": "4:5", "1:1 · Square": "1:1", "Same as the video": "source"}
 DEFAULTS = dict(format="9:16",  # every template starts as a 9:16 reel
                 push_to=1.55, eye_line=0.33, sub_line=0.86, end_cta="",
                 romanize=True, min_shot=1.0, push_rate=0.12, pop_on=True,
@@ -851,6 +851,17 @@ def node_path():
     return shutil.which("node") or r"C:\Program Files\nodejs\node.exe"
 
 
+SIZE_45 = (1080, 1350)
+
+
+def size_args(props_path):
+    """The Remotion templates know 9:16, 1:1, 16:9 and the video's own shape. For 4:5 the frame size is given with
+    the render command instead."""
+    props = json.loads(Path(props_path).read_text(encoding="utf-8"))
+    fmt = props.get("format") or (props.get("baseProps") or {}).get("format")
+    return [f"--width={SIZE_45[0]}", f"--height={SIZE_45[1]}"] if fmt == "4:5" else []
+
+
 REMOTION_CLI = REMOTION_DIR / "node_modules" / "@remotion" / "cli" / "remotion-cli.js"
 
 
@@ -862,6 +873,7 @@ def run_remotion(args, project_dir):
     else:
         cmd = [npx_path(), "remotion", *args]
     cmd += ["--public-dir", str(project_dir), "--log", "error"]
+    cmd += next((size_args(a.split("=", 1)[1]) for a in args if a.startswith("--props=")), [])
     # Remotion's video encoder sometimes crashes once for no lasting reason (and dumps binary junk as its
     # error); a second try normally works, so retry once before reporting.
     for attempt in range(2):
@@ -1088,6 +1100,8 @@ def live_source(project_dir, project, A, prefix):
 
 
 def frame_size(fmt, project):
+    if fmt == "4:5":
+        return SIZE_45
     if fmt == "1:1":
         return 1080, 1080
     if fmt == "9:16":
@@ -1129,6 +1143,102 @@ def sticky_column(key):
     """Keep the column holding st.container(key=key) in view while the page scrolls."""
     st.markdown(f"<style>div[data-testid='stColumn']:has(.st-key-{key}){{position:sticky;top:3.75rem;"
                 f"align-self:flex-start;}}</style>", unsafe_allow_html=True)
+
+
+# ------------------------------------------------------------------ tapping words to pick them (all templates)
+def word_picker(prefix, pid, words, groups, owner, locked=()):
+    """Every line as a row of words to tap, like the punch words in MobileReelStudio: tapped = red = picked.
+    `owner` says which item each word belongs to (None = none). Lines in `locked` can't be tapped (they show as
+    something else). Returns {line number: picked word indexes} for the lines that were just changed."""
+    now = [[j for j, i in enumerate(idx) if owner[i] is not None and g not in locked] for g, idx in enumerate(groups)]
+    texts = [[words[i]["text"] for i in idx] for idx in groups]
+    # The buttons keep their own state while you tap, so quick taps aren't lost. They are made anew only when the
+    # picks changed somewhere else (the grid, Suggest, a corrected transcript).
+    key = f"{prefix}_picks_{pid}"
+    mem = st.session_state.get(key)
+    if not mem or mem["now"] != now or mem["texts"] != texts or mem["locked"] != sorted(locked):
+        mem = {"now": now, "start": now, "texts": texts, "locked": sorted(locked), "rev": mem["rev"] + 1 if mem else 0}
+        st.session_state[key] = mem
+    box = f"{prefix}_picker_{pid}"
+    on = f".st-key-{box} button:is([aria-pressed='true'],[aria-checked='true'],[data-testid='stBaseButton-pillsActive'])"
+    st.markdown(f"<style>{on}{{background:#D31B20 !important;border-color:#D31B20 !important;}}{on} *{{color:#fff;font-weight:700;}}</style>",
+                unsafe_allow_html=True)
+    changed = {}
+    with st.container(height=420, key=box):
+        for g, line in enumerate(texts):
+            got = st.pills(f"Line {g + 1}", range(len(line)), selection_mode="multi", default=mem["start"][g],
+                           format_func=lambda j, line=line: line[j], key=f"{key}_{mem['rev']}_{g}",
+                           disabled=g in locked, label_visibility="collapsed")
+            if g not in locked and sorted(got) != now[g]:
+                changed[g] = [groups[g][j] for j in sorted(got)]
+    if changed:
+        mem["now"] = [sorted(groups[g].index(i) for i in changed[g]) if g in changed else n for g, n in enumerate(now)]
+        first = next((i for g in changed for i in changed[g] if owner[i] is None), None)
+        if first is not None:  # the live preview jumps to a word you just picked
+            st.session_state[f"{prefix}_tapped_{pid}"] = (words[first]["start"], words[first]["end"])
+    return changed
+
+
+def picked_runs(words, picked, owner, longest=20):
+    """Picked words of one line -> the items they form. Words next to each other show together, up to about 20
+    letters; two items that were already separate stay separate."""
+    runs = []
+    for i in picked:
+        cur = runs[-1] if runs else None
+        if cur and cur[-1] == i - 1:
+            a, b = owner[cur[-1]], owner[i]
+            size = sum(len(clean_word(words[j]["text"])) + 1 for j in cur) + len(clean_word(words[i]["text"]))
+            if (a is not None and a == b) or ((a is None or b is None) and size <= longest):
+                cur.append(i)
+                continue
+        runs.append([i])
+    return runs
+
+
+def apply_picks(words, groups, rows, owner, changed, plain, item):
+    """Put tapped words into the per-word rows. `plain`: the fields of a word that isn't picked, `item`: of one that
+    is; an item keeps the colour etc. its line already had. Untouched items stay exactly as they were."""
+    new_rows, new_owner, marker = [dict(r) for r in rows], list(owner), -1000
+    for g, picked in changed.items():
+        old = next((rows[i] for i in groups[g] if owner[i] is not None), {})
+        look = {k: (old.get(k) or v) if k in ("Colour", "Side", "Hard zoom") else v for k, v in item.items()}
+        runs = picked_runs(words, picked, owner)
+        kept = [r for r in runs if owner[r[0]] is not None and owned_by(owner, owner[r[0]]) == r]
+        for i in set(groups[g]) - {i for r in kept for i in r}:
+            new_rows[i].update(plain)
+            new_owner[i] = None
+        for r in runs:
+            if r not in kept:
+                for i in r:
+                    new_rows[i].update(look)
+                    new_owner[i] = marker
+                marker -= 1
+    return new_rows, new_owner
+
+
+def keep_line_pop(words, groups, items, before, changed, is_pop):
+    """A newly picked word follows its line's Pop SFX tick; on a line without picks it starts silent."""
+    ticks = pop_values(words, groups, before, is_pop)
+    for g in changed:
+        for k in _pop_items(words, groups, g, items, is_pop):
+            items[k]["Pop"] = ticks[g]
+
+
+def t1_apply_picks(words, groups, rows, owner, bw_owner, punch, bw, changed):
+    new_rows, new_owner = apply_picks(words, groups, rows, owner, changed,
+                                      {"Show as": "Subtitle", "Colour": None, "Text on screen": ""},
+                                      {"Show as": "Punch word", "Colour": "Colour 2", "Text on screen": ""})
+    p2, _ = t1_from_rows(words, new_rows, new_owner, bw_owner, punch, bw)
+    keep_line_pop(words, groups, p2, punch, changed, lambda it: True)
+    return p2
+
+
+PICK_HELP = ("Tap the words that should show {big}. Words next to each other show together. Tap again to take one off.")
+
+
+def tapped(prefix, pid):
+    """(from, to) of the word tapped last, for the live preview, or None."""
+    return st.session_state.get(f"{prefix}_tapped_{pid}")
 
 
 # ------------------------------------------------------------------ Talking1 word grid <-> punch words / B&W
@@ -1277,9 +1387,13 @@ def t1_apply_line_rows(words, groups, rows, owner, bw_owner, punch, bw, old_line
 
 
 def _t1_grid(pid, rev, words, rows, owner, bw_owner, punch, bw, pal, store):
+    groups = line_groups(words)
+    changed = word_picker("t1", pid, words, groups, owner)
+    if changed:
+        store(t1_apply_picks(words, groups, rows, owner, bw_owner, punch, bw, changed), bw)
+    st.markdown("**Colour, sound and exact text of each line**")
     st.markdown(swatch_html([pal["punch"], pal["red"], pal["cream"]], ["Main", "Colour 2", "Colour 3"]),
                 unsafe_allow_html=True)
-    groups = line_groups(words)
     lines = t1_line_rows(words, groups, rows, owner, punch)
     for ln, v in zip(lines, pop_values(words, groups, punch, lambda it: True)):
         ln[POP_COL] = v
@@ -1401,8 +1515,7 @@ def step(project_dir, project, A):
             st.rerun()
 
         c1, c2, c3 = st.columns([4, 1, 1])
-        c1.caption("Every spoken word shows in the small subtitles unless it's a punch word (big, at eye level). "
-                   "In the grid, type a line's **Punch words** (several: separate with commas). "
+        c1.caption(PICK_HELP.format(big="big, at eye level") + " The rest shows in the small subtitles. "
                    "Changes are saved straight away and show in the live preview.")
         if c2.button("✨ Suggest for me", key=f"t1_sugg_{pid}", use_container_width=True,
                      help="Replace the punch words and B&W moments with a suggestion."):
@@ -1483,7 +1596,7 @@ def step(project_dir, project, A):
         with live_slot:
             try:
                 live_preview(project_dir, project, A, "t1", COMPOSITION, build_props(project_dir, project, A, src),
-                             s["format"], total, (round(sel[0], 2), round(sel[1], 2)) if idx else None)
+                             s["format"], total, tapped("t1", pid))
             except Exception as exc:
                 st.warning(f"Live preview is not available: {exc}")
 

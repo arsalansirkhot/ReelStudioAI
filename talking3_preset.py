@@ -18,7 +18,7 @@ import talking1_preset as t1
 
 KEY = "talking3"
 COMPOSITION = "Talking3"
-FORMATS = {"9:16 · Reels": "9:16", "1:1 · Square": "1:1", "16:9 · Landscape": "16:9", "Same as the video": "source"}
+FORMATS = {"9:16 · Reels": "9:16", "4:5 · Instagram feed": "4:5", "1:1 · Square": "1:1", "16:9 · Landscape": "16:9", "Same as the video": "source"}
 DEFAULTS = dict(format="9:16", chunk=4, opening=2.0, text_line=0.45, size=1.0, lower=True, focus=0.4,
                 romanize=t1.DEFAULTS.get("romanize", True), pop_on=True, pop_volume=0.5)
 SHOW = ["Caption", "Big word"]
@@ -87,6 +87,10 @@ def _as_t1(rec):
 
 def _grid(pid, rev, words, rows, owner, big, store):
     groups = t1.line_groups(words)
+    changed = t1.word_picker("t3k", pid, words, groups, owner)
+    if changed:
+        store(t1.t1_apply_picks(words, groups, rows, owner, [None] * len(words), big, [], changed))
+    st.markdown("**Sound and exact text of each line**")
     lines = _line_rows(words, groups, rows, owner, big)
     table = [{"Time": ln["Time"], "Line": ln["Line"], "Big words": ln["Punch words"], t1.POP_COL: ln[t1.POP_COL]}
              for ln in lines]
@@ -175,7 +179,7 @@ def step(project_dir, project, A):
             st.rerun()
 
         c1, c2, c3 = st.columns([4, 1, 1])
-        c1.caption("Every word shows in the captions, a few at a time. Type a line's **Big words** in the grid. "
+        c1.caption(t1.PICK_HELP.format(big="big") + " The rest shows in the captions, a few at a time. "
                    "Changes save straight away and show in the live "
                    "preview.")
         if c2.button("✨ Suggest for me", key=f"t3k_sugg_{pid}", use_container_width=True,
@@ -228,7 +232,7 @@ def step(project_dir, project, A):
         with live_slot:
             try:
                 t1.live_preview(project_dir, project, A, "t3k", COMPOSITION, build_props(project_dir, project, A, src),
-                                s["format"], total, (round(sel[0], 2), round(sel[1], 2)) if idx else None)
+                                s["format"], total, t1.tapped("t3k", pid))
             except Exception as exc:
                 st.warning(f"Live preview is not available: {exc}")
 

@@ -27,7 +27,7 @@ TYPE_TO_EVENT = {"accent": "accent", "quote": "quote", "blue screen": "blue", "c
                  "video card": "player"}
 COLOURS = ["white", "green", "blue"]
 SIDES = ["right", "left"]
-FORMATS = {"9:16 · Reels": "9:16", "1:1 · Square": "1:1", "16:9 · Wide": "16:9", "Same as the video": "source"}
+FORMATS = {"9:16 · Reels": "9:16", "4:5 · Instagram feed": "4:5", "1:1 · Square": "1:1", "16:9 · Wide": "16:9", "Same as the video": "source"}
 DEFAULTS = dict(format="9:16", punch=1.18, beat=1.6, hard_zoom=1.45, face_x=0.47, face_y=0.33, face_w=0.13,
                 romanize=True, min_shot=0.5, pop_on=True, pop_volume=0.5)
 EVENT_COLS = ["Start", "End", "Type", "Text", "Colour", "Side", "Hard zoom"]
@@ -464,10 +464,29 @@ def apply_line_rows(words, groups, rows, owner, events, old_lines, new_lines):
     return out, notes
 
 
+def pick_words(prefix, pid, words, groups, rows, owner, events):
+    """The words to tap (they become accents). Returns the new events, or None when nothing was tapped."""
+    locked = [g for g, idx in enumerate(groups) if any(rows[i]["Show as"] not in ("Caption", "Accent") for i in idx)]
+    changed = t1.word_picker(prefix, pid, words, groups, owner, locked)
+    if not changed:
+        return None
+    new_rows, new_owner = t1.apply_picks(
+        words, groups, rows, owner, changed,
+        {"Show as": "Caption", "Colour": None, "Side": None, "Hard zoom": False, "Text on screen": ""},
+        {"Show as": "Accent", "Colour": "Main", "Side": "right", "Hard zoom": False, "Text on screen": ""})
+    out = events_from_rows(words, new_rows, new_owner, events)
+    t1.keep_line_pop(words, groups, out, events, changed, is_accent)
+    return out
+
+
 def _t2_grid(pid, rev, words, rows, owner, events, pal, store):
+    groups = t1.line_groups(words)
+    picked = pick_words("t2", pid, words, groups, rows, owner, events)
+    if picked is not None:
+        store(picked)
+    st.markdown("**What each line shows as, its colour, sound and exact text**")
     st.markdown(t1.swatch_html([pal["text"], pal["accent2"], pal["accent3"]], ["Main", "Colour 2", "Colour 3"]),
                 unsafe_allow_html=True)
-    groups = t1.line_groups(words)
     lines = with_pop_col(words, groups, line_rows(words, groups, rows, owner, events), events)
     df = pd.DataFrame(lines, columns=LINE_COLS)
     edited = t1.grid_editor(
@@ -583,8 +602,8 @@ def step(project_dir, project, A):
             st.rerun()
 
         c1, c2, c3 = st.columns([4, 1, 1])
-        c1.caption("Every spoken word shows as a small caption unless you make it something else. In the grid, choose "
-                   "what each line shows as and type its **Pop words**. "
+        c1.caption(t1.PICK_HELP.format(big="big beside your head") + " The rest shows as small captions. In the grid "
+                   "below you can also turn a line into a quote or a card. "
                    "Changes are saved straight away and show in the live preview.")
         if c2.button("✨ Suggest for me", key=f"t2_sugg_{pid}", use_container_width=True,
                      help="Replace the plan with a suggestion."):
@@ -667,7 +686,7 @@ def step(project_dir, project, A):
         with live_slot:
             try:
                 t1.live_preview(project_dir, project, A, "t2", COMPOSITION, build_props(project_dir, project, A, src),
-                                s["format"], total, (round(sel[0], 2), round(sel[1], 2)) if idx else None)
+                                s["format"], total, t1.tapped("t2", pid))
             except Exception as exc:
                 st.warning(f"Live preview is not available: {exc}")
 
