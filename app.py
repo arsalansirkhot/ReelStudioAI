@@ -249,7 +249,11 @@ FITS = {"Crop to fill the frame": "crop", "Fit with black bars": "pad", "Fit wit
 FONT_CHOICES = ["Arial", "Arial Black", "Impact", "Segoe UI", "Verdana", "Tahoma", "Georgia", "Nirmala UI"]
 DEFAULT_STYLE = dict(show=True, font="Arial", size=64, bold=True, upper=False, color="#FFFFFF",
                      outline_color="#000000", outline=4, box=False, box_color="#000000", box_opacity=60,
-                     x_pct=50, y_pct=75, max_words=4)
+                     x_pct=50, y_pct=75, max_words=4, hot="color", hot_color="#FFD84A")
+# How the word being spoken stands out in the subtitles, and its colours (the same choices as MobileReelStudio)
+HOT_STYLES = {"No highlight": "none", "Colour": "color", "Box": "box"}
+HOT_COLOURS = {"Yellow": "#FFD84A", "Red": "#E5342B", "Green": "#5CE08A", "Blue": "#5CC8FF", "Orange": "#FF8A3D",
+               "White": "#FFFFFF"}
 FRAME = 0.02  # silence analysis frame (seconds)
 
 
@@ -981,15 +985,42 @@ def make_cues(segments, max_words=6):
                 chunk = words[i:i + max_words]
                 text = " ".join(w["word"].strip() for w in chunk).strip()
                 if text:
-                    cues.append({"start": chunk[0]["start"], "end": chunk[-1]["end"], "text": text})
+                    cues.append({"start": chunk[0]["start"], "end": chunk[-1]["end"], "text": text,
+                                 "said": [(w["start"], w["end"]) for w in chunk for _ in w["word"].split()]})
         elif s.get("text", "").strip():
-            cues.append({"start": s["start"], "end": s["end"], "text": s["text"].strip()})
+            text = s["text"].strip()
+            cues.append({"start": s["start"], "end": s["end"], "text": text,
+                         "said": [(w["start"], w["end"]) for w in spread_words(text, s["start"], s["end"])]})
     cues.sort(key=lambda c: c["start"])
     for i, c in enumerate(cues):
         c["end"] = max(c["end"], c["start"] + 0.3)
         if i + 1 < len(cues) and c["end"] > cues[i + 1]["start"]:
             c["end"] = max(cues[i + 1]["start"], c["start"] + 0.05)
     return cues
+
+
+def hot_spans(cue):
+    """When each word of a subtitle is the one being spoken: [(from, to, word number)]. A word stays lit until the
+    next one begins, or 0.3 s after it ends. The preview and the export both draw from this."""
+    said, out = cue.get("said") or [], []
+    for k, (a, b) in enumerate(said):
+        a = max(a, cue["start"])
+        b = min([b + 0.3, cue["end"]] + [x for x, _ in said[k + 1:k + 2]])
+        if b - a >= 0.01:
+            out.append((round(a, 3), round(b, 3), k))
+    return out
+
+
+def hot_ink(hex_color):
+    """Dark or white letters, whichever can be read on a box of this colour."""
+    r, g, b = (int(hex_color.lstrip("#")[i:i + 2], 16) for i in (0, 2, 4))
+    return "#111111" if 0.3 * r + 0.59 * g + 0.11 * b > 140 else "#FFFFFF"
+
+
+def hot_pad(font, ass_size):
+    """(sideways, up and down) room around the word in a highlight box, in the units of ass_size."""
+    em = ass_size * font_em_ratio(font, st.session_state.get("font_refresh", 0))
+    return em * 0.16, em * 0.03
 
 
 def caption_segments(project):
@@ -1068,6 +1099,14 @@ def build_ass(cues, width, height, style, offset=0.0, motion=None):
     m_border = 3 if ms.get("box") else 1
     m_col = hex_to_ass(ms["box_color"]) if ms.get("box") else hex_to_ass(ms["outline_color"])
     m_w = (max(8, int(ms["outline"] * 2.5 * scale)) if ms.get("box") else ms["outline"] * scale)
+    # The word being spoken is drawn over the subtitle: the same text in the same place, all hidden but that word.
+    hot, hot_tags = style.get("hot", "none"), ""
+    hot_col = hex_to_ass(style.get("hot_color", "#FFD84A"))
+    hot_line, hot_w = outline_col, 0 if style["box"] else outline_w
+    if hot == "box":
+        px, py = hot_pad(style["font"], fs)
+        hot_col, hot_line, hot_w = hex_to_ass(hot_ink(style["hot_color"])), hot_col, px
+        hot_tags = "\\xbord%.1f\\ybord%.1f" % (px, py)
     lines = [
         "[Script Info]", "ScriptType: v4.00+", f"PlayResX: {width}", f"PlayResY: {height}", "WrapStyle: 0", "",
         "[V4+ Styles]",
@@ -1079,6 +1118,8 @@ def build_ass(cues, width, height, style, offset=0.0, motion=None):
         f"Style: Motion,{ms['font']},{int(110 * scale)},{hex_to_ass(ms['color'])},&H000000FF,"
         f"{m_col},&H80000000,{-1 if ms['bold'] else 0},0,0,0,100,100,0,0,{m_border},"
         f"{m_w:.1f},3,5,{margin},{margin},0,1",
+        f"Style: Hot,{style['font']},{fs},{hot_col},&H000000FF,{hot_line},&H00000000,{bold},0,0,0,100,100,0,0,"
+        f"{3 if hot == 'box' else 1},{hot_w:.1f},0,5,{margin},{margin},0,1",
         "", "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
     ]
@@ -1088,6 +1129,13 @@ def build_ass(cues, width, height, style, offset=0.0, motion=None):
             continue
         lines.append(f"Dialogue: 0,{ass_time(max(0.0, s0))},{ass_time(e0)},Default,,0,0,0,,"
                      "{\\an5\\pos(%d,%d)}%s" % (x, y, _ass_text(c["text"], style["upper"])))
+        tokens = _ass_text(c["text"], style["upper"]).split()
+        for a, b, k in (hot_spans(c) if hot != "none" else []):
+            if b - offset <= 0:
+                continue
+            text = " ".join("{\\alpha&H00&}%s{\\alpha&HFF&}" % w if i == k else w for i, w in enumerate(tokens))
+            lines.append(f"Dialogue: 1,{ass_time(max(0.0, a - offset))},{ass_time(b - offset)},Hot,,0,0,0,,"
+                         "{\\an5\\pos(%d,%d)%s\\alpha&HFF&}%s" % (x, y, hot_tags, text))
     for it in (motion or {}).get("items") or []:
         s0 = float(it["start"]) - offset
         e0 = s0 + float(it["dur"])
@@ -1096,7 +1144,7 @@ def build_ass(cues, width, height, style, offset=0.0, motion=None):
         mx, my = int(width * float(it.get("x", 50)) / 100), int(height * float(it.get("y", 35)) / 100)
         fsz = ass_font_size(ms["font"], float(it.get("size", 110)), scale)
         tags = motion_tags(it.get("anim", MOTION_ANIMS[0]), mx, my) + "\\fs%d" % fsz
-        lines.append(f"Dialogue: 1,{ass_time(max(0.0, s0))},{ass_time(e0)},Motion,,0,0,0,,"
+        lines.append(f"Dialogue: 2,{ass_time(max(0.0, s0))},{ass_time(e0)},Motion,,0,0,0,,"
                      "{%s}%s" % (tags, _ass_text(str(it["text"]), ms["upper"])))
     return "\n".join(lines) + "\n"
 
@@ -1248,7 +1296,7 @@ def title_player_html(video_path: Path, size, fit, item, ms, style_title, width=
                      f'<span style="{bg}">{text}</span></div>')
         cfg = json.dumps(dict(start=item["start"], dur=item["dur"], anim=item["anim"], slide=90 * scale * k))
 
-    cap_div, cues = "", "[]"
+    cap_div, cues, hot_css = "", "[]", ""
     if caps and caps.get("cues"):
         cs = caps["style"]
         fam = cs["font"].replace('"', "").replace("'", "")
@@ -1265,8 +1313,16 @@ def title_player_html(video_path: Path, size, fit, item, ms, style_title, width=
                    f'pointer-events:none;font-family:\'{fam}\',Arial,sans-serif;'
                    f'font-size:{cfs:.2f}px;font-weight:{700 if cs["bold"] else 400};'
                    f'color:{cs["color"]};line-height:{clh:.2f}px;text-wrap:balance;{cstroke}"><span id="capt" style="{cbg}"></span></div>')
+        hot = cs.get("hot", "none")
+        if hot == "box":
+            px, py = hot_pad(cs["font"], ass_font_size(cs["font"], cs["size"], scale) * k)
+            hot_css = (f"color:{hot_ink(cs['hot_color'])};background:{cs['hot_color']};-webkit-text-stroke:0;"
+                       f"padding:{py:.2f}px {px:.2f}px;margin:0 {-px:.2f}px;position:relative;")
+        elif hot == "color":
+            hot_css = f"color:{cs['hot_color']};"
         cues = json.dumps([{"s": c["start"], "e": c["end"],
-                            "t": (c["text"].upper() if cs["upper"] else c["text"])} for c in caps["cues"]])
+                            "t": (c["text"].upper() if cs["upper"] else c["text"]),
+                            "h": hot_spans(c) if hot != "none" else []} for c in caps["cues"]])
 
     return """
 <div style="font-family:Arial,sans-serif;color:#ddd;width:%(pw)dpx">
@@ -1277,7 +1333,8 @@ def title_player_html(video_path: Path, size, fit, item, ms, style_title, width=
  %(ctrl)s
 </div>
 <script>
-const C=%(cfg)s, CUES=%(cues)s, v=document.getElementById('v'), ti=document.getElementById('ti'),
+let shown=null;
+const C=%(cfg)s, CUES=%(cues)s, HOT=%(hot)s, v=document.getElementById('v'), ti=document.getElementById('ti'),
       capt=document.getElementById('capt');
 const clamp=(x,a,b)=>Math.min(Math.max(x,a),b), ease=x=>1-Math.pow(1-x,3);
 const pp=document.getElementById('pp'), sk=document.getElementById('sk');
@@ -1287,8 +1344,12 @@ if(pp){pp.onclick=()=>{v.paused?v.play():v.pause();}; v.onclick=pp.onclick;
 function frame(){
  if(sk&&v.duration&&document.activeElement!==sk)sk.value=Math.round(1000*v.currentTime/v.duration);
  const now=v.currentTime;
- if(capt){let txt='';for(const c of CUES){if(now>=c.s&&now<c.e){txt=c.t;break;}} 
-  capt.textContent=txt;capt.parentNode.style.display=txt?'block':'none';}
+ if(capt){const c=CUES.find(c=>now>=c.s&&now<c.e), h=c&&c.h.find(h=>now>=h[0]&&now<h[1]), id=c?c.s+'|'+(h?h[2]:''):'';
+  if(id!==shown){shown=id;capt.textContent='';
+   if(c&&h)c.t.split(/\\s+/).forEach((w,i)=>{if(i)capt.append(' ');if(i!==h[2])return capt.append(w);
+    const b=document.createElement('span');b.style.cssText=HOT;b.textContent=w;capt.append(b);});
+   else if(c)capt.textContent=c.t;}
+  capt.parentNode.style.display=c?'block':'none';}
  if(C&&ti){
   const t=now-C.start, ms=t*1000, D=C.dur*1000;
   if(t<0||t>C.dur){ti.style.opacity=0;}
@@ -1306,7 +1367,8 @@ function frame(){
  }
  requestAnimationFrame(frame);}
 frame();
-</script>""" % dict(pw=pw, ph=ph, b64=b64, fit=fit_css, vattr=vid_attr, vcss=vid_css, ctrl=ctrl, title=title_div, cap=cap_div, cfg=cfg, cues=cues)
+</script>""" % dict(pw=pw, ph=ph, b64=b64, fit=fit_css, vattr=vid_attr, vcss=vid_css, ctrl=ctrl, title=title_div, cap=cap_div, cfg=cfg, cues=cues,
+                hot=json.dumps(hot_css))
 
 
 # ------------------------------------------------------------------- exports
@@ -3339,13 +3401,23 @@ def step_captions(project_dir, project):
             bop = bb.slider("Box opacity %", 0, 100, int(sv["box_opacity"]), key=f"m3_bop_{pid}")
         else:
             bcolor, bop = sv["box_color"], sv["box_opacity"]
+    with st.expander("The word being spoken", expanded=True):
+        names = list(HOT_STYLES)
+        hot = HOT_STYLES[st.radio("How it stands out", names, horizontal=True, key=f"m3_hot_{pid}",
+                                  index=next((i for i, n in enumerate(names) if HOT_STYLES[n] == sv["hot"]), 1))]
+        hot_color = sv["hot_color"]
+        if hot != "none":
+            shades = list(HOT_COLOURS) + ["My own"]
+            pick = st.radio("Highlight colour", shades, horizontal=True, key=f"m3_hotc_{pid}",
+                            index=next((i for i, n in enumerate(shades) if HOT_COLOURS.get(n) == hot_color), len(shades) - 1))
+            hot_color = HOT_COLOURS.get(pick) or st.color_picker("My own colour", sv["hot_color"], key=f"m3_hotown_{pid}")
     with st.expander("Position"):
         xp = st.slider("Horizontal position (%)", 0, 100, int(sv["x_pct"]), key=f"m3_x_{pid}")
         yp = st.slider("Vertical position (%)", 0, 100, int(sv["y_pct"]), key=f"m3_y_{pid}",
                        help="0 = top, 100 = bottom. Around 70-78 keeps text clear of Reels buttons.")
     style = dict(show=show_subs, font=font_pick, size=size, bold=bold, upper=upper, color=color,
                  outline_color=ocolor, outline=outline, box=box, box_color=bcolor, box_opacity=bop,
-                 x_pct=xp, y_pct=yp, max_words=mw)
+                 x_pct=xp, y_pct=yp, max_words=mw, hot=hot, hot_color=hot_color)
     if style != project.get("style"):
         project["style"] = style
         save_project(project_dir, project)

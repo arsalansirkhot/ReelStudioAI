@@ -465,6 +465,10 @@ def render_video(project_dir, project, A):
 
 # ------------------------------------------------------------------ the grid
 def _grid(pid, rev, words, groups, lines, rows, owner, events, brolls, clip_ids, total, pal, store):
+    picked = t2.pick_words("t3", pid, words, groups, rows, owner, events)
+    if picked is not None:
+        store(picked, brolls)
+    st.markdown("**B-roll, colour, sound and exact text of each line**")
     st.markdown(t1.swatch_html([pal["text"], pal["accent2"], pal["accent3"], pal["cardBg"]],
                                ["Main", "Colour 2", "Colour 3", "Card"]), unsafe_allow_html=True)
     text_rows = t2.with_pop_col(words, groups, t2.line_rows(words, groups, rows, owner, events), events)
@@ -657,7 +661,8 @@ def step(project_dir, project, A):
             st.rerun()
 
         c1, c2, c3 = st.columns([4, 1, 1])
-        c1.caption("For each line choose a **B-roll** clip (and **As**: card or full screen), and how its text shows. "
+        c1.caption(t1.PICK_HELP.format(big="big beside your head") + " In the grid below, choose a **B-roll** clip for "
+                   "a line (and **As**: card or full screen). "
                    "Changes save straight away and show in the live "
                    "preview.")
         if c2.button("✨ Suggest text", key=f"t3_sugg_{pid}", use_container_width=True,
@@ -725,7 +730,7 @@ def step(project_dir, project, A):
         with live_slot:
             try:
                 t1.live_preview(project_dir, project, A, "t3", COMPOSITION, build_props(project_dir, project, A, src),
-                                s["format"], total, (round(sel[0], 2), round(sel[1], 2)) if idx else None)
+                                s["format"], total, t1.tapped("t3", pid))
             except Exception as exc:
                 st.warning(f"Live preview is not available: {exc}")
 
