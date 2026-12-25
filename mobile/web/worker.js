@@ -1,6 +1,6 @@
 import { CLEANING, FRAME, RATE, peaks, pieces, to16k, levels, speechThreshold, findRepeats, denoise, finishVoice, loudness } from './dsp.js';
 import { createVoice, matchScript, readAloud, sentences, timeWords } from './script.js';
-import { followScript, isEnglish, roman, splitLines, takeOver, unstick } from './transcript.js';
+import { isEnglish, roman, spellFromScript, splitLines, unstick } from './transcript.js';
 import { wordsOf } from './text.js';
 import { englishIn, mySpelling, tidy, useFixes } from './words.js';
 import { DeepFilter } from './vendor/deepfilter.mjs';
@@ -52,20 +52,12 @@ const jobs = {
       for (const line of said) {
         const inLine = wordsOf(line), english = language === 'english' ? [] : englishIn(inLine);
         let words = inLine.map((text, i) => { const [from, to] = times[k++] || [0, 0]; return { text: language === 'english' ? text : mySpelling(text, desktop?.usual, english[i]), raw: text, from: part.from + from, to: part.from + to }; });
-        const script = wanted.length ? followScript(words, wanted) : { words, used: false };
-        words = (desktop ? useFixes(script.words, desktop.fixes) : script.words).map((w) => ({ ...w, text: w.script ? w.text : w.text.replace(/[\p{L}\p{M}\p{N}'’-]+/u, (bare) => fixes[bare.toLowerCase()] || bare) }));
+        words = spellFromScript(desktop ? useFixes(words, desktop.fixes) : words, wanted);
+        words = words.map((w) => ({ ...w, text: w.script ? w.text : w.text.replace(/[\p{L}\p{M}\p{N}'’-]+/u, (bare) => fixes[bare.toLowerCase()] || bare) }));
         words[words.length - 1].last = true;
         all.push(...words);
       }
     });
-    // Second look at the script: where the built-in voice's reading of a sentence fits the sound and the engine heard
-    // something like it, the whole sentence is taken from the script. This catches sentences that were said twice.
-    // A script without full stops has no sentences to look for, so it is left at the first look.
-    const parts = sentences(script);
-    if (!abroad && parts.length && parts.every((l) => wordsOf(l).length <= 35)) {
-      const written = parts.map((l) => (language === 'english' ? l : wordsOf(l).map(roman).join(' '))), db = levels(pcm);
-      takeOver(all, matchScript(pcm, db, readAloud(written, language, say)), written);
-    }
     const lines = [];
     for (let from = 0, k = 0; k < all.length; k++) {
       if (!all[k].last && k < all.length - 1) continue;

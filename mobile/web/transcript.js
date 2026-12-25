@@ -126,6 +126,8 @@ export function followScript(heard, script) {
   const longest = sure.reduce(([best, run], yes) => (yes ? [Math.max(best, run + 1), run + 1] : [best, 0]), [0, 0])[0];
   if (longest < 5 && agreed < Math.max(2, n * 0.5)) return { words: heard, used: false };   // this sentence is not from the script
   const between = (k) => sure.slice(0, k).includes(true) && sure.slice(k + 1).includes(true);
+  // An unclear word is taken from the script when the words around it are the script's: two on each side, or else a closer sound.
+  const spoken = path.map((p, k) => k).filter((k) => path[k].a), firm = (k) => { const n = spoken.indexOf(k); return [-2, -1, 1, 2].every((d) => sure[spoken[n + d]]); };
   const words = [], letters = heard.reduce((s, w) => s + w.text.length, 0);
   const pace = (heard[n - 1].to - heard[0].from) / letters;                // seconds for a letter
   const place = (list, from, to, was) => {
@@ -135,56 +137,31 @@ export function followScript(heard, script) {
   };
   path.forEach((p, k) => {
     const mine = heard.slice(p.i, p.i + p.a), theirs = script.slice(p.j, p.j + p.b);
-    if (!p.a) {                                                            // in the script but not heard: only if there was time to say it
-      const prev = words[words.length - 1], next = heard[p.i];
-      const said = (step) => { let q = k + step; while (path[q] && !path[q].a) q += step; return sure[q]; };
-      if (!prev || !next || !said(-1) || !said(1)) return;                 // both words next to it must be from the script
-      const spare = next.to - prev.from - (prev.text.length + next.text.length) * pace;
-      if (spare > theirs[0].length * pace * 0.7) {
-        const len = theirs[0].length * pace, cut = Math.max(prev.from + prev.text.length * pace * 0.8, next.from - len);
-        prev.to = Math.min(prev.to, cut); words.push({ text: theirs[0], from: cut, to: Math.max(cut + 0.04, next.from), script: true });
-      }
-      return;
-    }
+    if (!p.a) return;                                                      // in the script but not heard: it was not said
     const long = Math.max(...mine.map((w) => w.text.length)) > 3;
-    if (!p.b || !(p.like >= 0.6 || (between(k) && p.like >= 0.3 && long))) return words.push(...mine);
+    if (!p.b || !(p.like >= 0.6 || (between(k) && p.like >= (firm(k) ? 0.3 : 0.5) && long))) return words.push(...mine);
     place(theirs, mine[0].from, mine[p.a - 1].to, p.like < 0.6 ? mine.map((w) => w.text).join(' ') : undefined);
   });
   return { words, used: true };
 }
 
 /**
- * words: everything that was heard, changed in place. takes: where each script line fits the sound (matchScript).
- * A line replaces the words heard in its place when they sound like it.
+ * The script helps with how the heard words are written, and never adds, removes or replaces a sentence: people do not say
+ * their script word for word. Speech that jumps in the script or says a sentence twice is compared again piece by piece.
  */
-export function takeOver(words, takes, lines) {
-  for (const t of takes) {
-    if (t.part < 0.8) continue;
-    const inside = (w) => { const mid = (w.from + w.to) / 2; return mid > t.from - 0.05 && mid < t.to + 0.05; };
-    let from = words.findIndex(inside), to = words.findLastIndex(inside) + 1;
-    if (from < 0) continue;
-    const said = wordsOf(lines[t.line]), wanted = said.map(skeleton).join(''), like = (a, b) => alike(words.slice(a, b).map((w) => skeleton(w.text)).join(''), wanted);
-    let best = like(from, to);
-    for (const [a, b] of [[-1, 0], [1, 0], [0, 1], [0, -1]]) {              // the edges can be a word or two off
-      for (let n = 0; n < 2; n++) {
-        const x = from + a, y = to + b;
-        if (x < 0 || y > words.length || x >= y || like(x, y) <= best) break;
-        from = x; to = y; best = like(x, y);
-      }
-    }
-    const old = words.slice(from, to);
-    if (best < 0.55 || old.map((w) => w.text).join(' ') === said.join(' ')) continue;
-    const start = old[0].from, end = Math.max(old[old.length - 1].to, start + 0.05 * said.length), times = new Map(t.words.map(([k, a, b]) => [k, [a, b]]));
-    let at = start;
-    const fresh = said.map((text, k) => {
-      const [a, b] = times.get(k) || [at, at + 0.05], f = Math.min(end - 0.04, Math.max(at, k ? a : start)), e = Math.min(end, Math.max(f + 0.04, b));
-      at = e;
-      return { text, from: f, to: k === said.length - 1 ? end : e, script: true };
-    });
-    if (from && !words[from - 1].last) words[from - 1].last = true;
-    fresh[fresh.length - 1].last = true;
-    words.splice(from, to - from, ...fresh);
+export function spellFromScript(heard, script) {
+  if (heard.length < 2 || !script.length) return heard;
+  const { words, used } = followScript(heard, script);
+  if (!used) return words;
+  const out = [];
+  for (let k = 0; k < words.length;) {
+    let to = k;
+    while (to < words.length && !words[to].script) to++;
+    out.push(...(to - k >= 4 && to - k < heard.length ? spellFromScript(words.slice(k, to), script) : words.slice(k, to)));
+    if (to < words.length) out.push(words[to++]);
+    k = to;
   }
+  return out;
 }
 
 /** Puts a corrected line in place of a line. Words that stay keep their timing; new ones share the time in between. */

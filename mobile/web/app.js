@@ -864,7 +864,7 @@ let editing = null;                                                        // th
 function drawHeard() {
   const { lines, takes, notes } = S.script, total = notes.filter((n) => n?.script).length;
   $('scriptNote').textContent = takes.length
-    ? `Check the lines and press Edit to correct one. ${total ? `Your script was used for ${total} of ${takes.length} lines.` : S.script.made === 'english' && S.script.language !== 'english' ? 'The English is the app\'s own translation and can be wrong, so read every line.' : S.script.text.trim() ? 'None of it sounded like your script, so your script was not used.' : 'Your corrections are remembered for the next video.'}`
+    ? `Check the lines and press Edit to correct one. ${total ? `Your script helped with the spelling in ${total} of ${takes.length} lines.` : S.script.made === 'english' && S.script.language !== 'english' ? 'The English is the app\'s own translation and can be wrong, so read every line.' : S.script.text.trim() ? 'None of it sounded like your script, so your script was not used.' : 'Your corrections are remembered for the next video.'}`
     : 'No speech was heard in this video.';
   if (editing !== null && document.activeElement?.closest?.('.edit')) return;   // do not take the line away while typing
   $('scriptList').replaceChildren(...takes.map((t) => {

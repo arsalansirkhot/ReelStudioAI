@@ -99,13 +99,14 @@ console.log('cleaning ok');
   assert.ok(W.isEnglish('If you have a position, the team should work with you.'));
   assert.ok(!W.isEnglish('Khara leader to zo kaamaat sagiyaanchya barobar asta, pan to kay bolat nahi.'));
   assert.equal(W.unstick('[Music] share share share share share it').trim(), 'share it');
-  // A sentence said twice: the second time the engine heard it badly
-  const at = (text, t0) => text.split(' ').map((w, k) => ({ text: w, from: t0 + k * 0.4, to: t0 + k * 0.4 + 0.38 }));
-  const heardAll = [...at('aamcha gaon daryachya kinari aahe', 0), ...at('mala bhuk laagli', 3)], line = 'Amcha gaon darya chya kinari ahe.';
-  const takes = [{ line: 0, part: 1, from: 0, to: 2, words: line.split(' ').map((_, k) => [k, k * 0.33, k * 0.33 + 0.33]) }, { line: 0, part: 1, from: 3, to: 4.2, words: [] }];
-  W.takeOver(heardAll, takes, [line]);
-  assert.equal(heardAll.map((w) => w.text).join(' '), `${line} mala bhuk laagli`);        // other speech is left alone
-  heardAll.forEach((w, k) => assert.ok(w.to > w.from && (!k || w.from >= heardAll[k - 1].to - 0.05)));
+  // The script helps with the spelling only. What was said more, said twice or left out stays as it was said
+  const lines2 = 'Amcha gaon darya chya kinari ahe. Tithe khup nariyal ani aambe miltat.'.split(' ');
+  const spelled = (t) => { const h = said(t), r = W.spellFromScript(h, lines2); assert.ok(r.every((w, k) => w.to > w.from && (!k || w.from >= r[k - 1].from))); return txt(r); };
+  assert.equal(spelled('aamcha gaon daryachya kinari aahe'), 'Amcha gaon darya chya kinari ahe.');
+  assert.equal(spelled('aamcha gaon mothya daryachya kinari aahe bagha mitrano'), 'Amcha gaon mothya darya chya kinari ahe. bagha mitrano');
+  assert.equal(spelled('aamcha gaon daryachya kinari aahe aamcha gaon daryachya kinari aahe').toLowerCase().replace(' aamcha', ' amcha'), 'amcha gaon darya chya kinari ahe. amcha gaon darya chya kinari ahe.');
+  assert.equal(spelled('tithe nariyal miltat'), 'Tithe nariyal miltat.');
+  assert.equal(spelled('aaj mala khup bhuk laagli mhanun jevlo'), 'aaj mala khup bhuk laagli mhanun jevlo');
 }
 {
   const M = await import('../web/words.js');
