@@ -94,8 +94,9 @@ export function mix(voice, seconds, music, hook) {
 const noise = (seed) => () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 2 ** 31 - 1; };
 /** A camera shutter: two short clicks, the second a little lower. */
 function shutter() {
-  const x = new Float32Array(RATE * 0.22), r = noise(7);
-  for (const [at, loud, tone, fall] of [[0, 0.8, 2900, 0.006], [0.012, 0.35, 1500, 0.012], [0.085, 1, 2100, 0.009], [0.1, 0.4, 900, 0.022]]) {
+  const x = new Float32Array(RATE * 0.26), r = noise(7);
+  // [when, how loud, tone, how fast it dies away]: the mirror going up with its low knock, the shutter, the mirror coming down
+  for (const [at, loud, tone, fall] of [[0, 0.8, 2900, 0.005], [0.002, 0.5, 210, 0.018], [0.012, 0.35, 1500, 0.01], [0.095, 1, 2400, 0.007], [0.099, 0.55, 170, 0.022], [0.112, 0.4, 1100, 0.018]]) {
     for (let j = 0, from = Math.round(at * RATE); from + j < x.length; j++) { const t = j / RATE; x[from + j] += loud * Math.exp(-t / fall) * (0.65 * r() + 0.35 * Math.sin(2 * Math.PI * tone * t)); }
   }
   return x;

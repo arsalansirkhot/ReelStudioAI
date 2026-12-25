@@ -21,3 +21,7 @@ These follow the desktop app's Visual hook, Outro and Add audio pages. `web/hook
 ## Stabilising
 
 `web/steady.js` follows about 130 points from frame to frame, works out how the camera moved, and finds a smooth way through that movement that stays within the chosen crop. The whole video gets one fixed crop, the smallest that hides every edge. `steadied` draws a frame with its own correction, in the preview and in the saved video.
+
+## Keeping the work
+
+`web/keep.js` writes the choices to a file a moment after every change, and keeps the cleaned sound and the measured shake in the browser's database. On the next start the page offers Continue: Android remembers the video and hands it over without showing the picker. If Android stops the page, for example when memory runs out, `onRenderProcessGone` starts it again. The sound of the edit is mixed in `web/mixwork.js`, away from the screen, and only once after the last move of a slider.

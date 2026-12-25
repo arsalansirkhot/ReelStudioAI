@@ -6,7 +6,8 @@ import { Picture } from './picture.js';
 import { Timeline } from './timeline.js';
 import { HOOK_FONTS, brightAt, drawHook, drawOutro, hookLength, hookSoundAt, introPhrases, typedPhrases } from './hook.js';
 import { steadied } from './steady.js';
-import { hookSound, mix } from './music.js';
+import { hookSound } from './music.js';
+import { forgetParts, keepPart, keepWork, keptPart, keptWork } from './keep.js';
 import { openVideo, openSong, readAudio, exportVideo, cutOut, drawPerson, cutOutPainter, measureShake, layOf, thumbnails, BufferTarget, StreamTarget } from './export.js';
 
 const $ = (id) => document.getElementById(id);
@@ -134,7 +135,7 @@ function refresh() {
     return { from, to, text, key, on };
   });
   plan = spans.filter((s) => s.on).map((s) => ({ from: s.from, to: s.to, amount: S.amount / 100 }));
-  planText(); planEnds();
+  planText(); planEnds(); keepSoon();
   P.load(outro && after >= 0 ? D.totalOf(keep) + Math.min(after, outro.seconds - 0.02) : D.srcToOut(at, keep));
   draw(); wantCutOut();
 }
@@ -151,9 +152,11 @@ const P = {
   get ended() { return !this.only && !!outro && this.pos >= D.totalOf(keep); },
   buffer() {
     if (!this.only && !this.original) {
-      const sides = soundtrack(), b = this.ctx.createBuffer(2, sides[0].length, D.RATE);
-      sides.forEach((x, c) => b.copyToChannel(x, c));
-      return b;
+      return soundtrack().then((sides) => {
+        const b = this.ctx.createBuffer(sides.length, sides[0].length, D.RATE);
+        sides.forEach((x, c) => b.copyToChannel(x, c));
+        return b;
+      });
     }
     const s = this.original ? V.raw : (sound()?.pcm || V.raw), pcm = D.cutAudio(s, this.parts);
     if (this.original && Number.isFinite(V.lufs)) {                        // same loudness, so the comparison is fair
@@ -165,32 +168,41 @@ const P = {
     return b;
   },
   load(pos) {
-    const was = this.playing;
+    const was = this.playing || !!this.again;
     this.stop();
     this.buf = null;
     this.pos = Math.min(Math.max(0, pos), this.length);
-    if (was) this.start(); else this.show(true);
+    this.show(true);
+    // While a slider moves there is a change for every step. The sound is made again once, after the last one.
+    if (was) { this.again = setTimeout(() => this.start(), 250); showPlay(true); }
   },
   src() { return D.outToSrc(this.pos, this.parts); },
-  start(until = null) {
+  async start(until = null) {
+    clearTimeout(this.again); this.again = 0;
     if (!this.parts.length) return toast('Everything is cut. Lower a setting or press Undo.');
     if (this.playing) this.stop();
     songStop();
     this.ctx ??= new AudioContext({ sampleRate: D.RATE });
     this.ctx.resume(); this.waitFrom = 0;
-    this.buf ??= this.buffer();
+    this.playing = true; showPlay(true);
+    if (!this.buf) {
+      const turn = this.turn = {};                                         // Stop, or another start, takes its place
+      let made;
+      try { made = await this.buffer(); } catch (e) { console.error(e); if (this.turn === turn) { this.stop(); toast(`The sound could not be made: ${e.message}`); } return; }
+      if (this.turn !== turn) return;
+      this.buf = made;
+    }
     if (this.pos >= this.length - 0.05) this.pos = 0;
     this.until = until;
     this.node = this.ctx.createBufferSource();
     this.node.buffer = this.buf; this.node.connect(this.ctx.destination);
     this.t0 = this.ctx.currentTime + 0.05 - this.pos;
     this.node.start(this.ctx.currentTime + 0.05, this.pos);
-    this.playing = true;
     if (!this.ended) picture.start(this.parts, this.pos);
-    showPlay(true);
     this.loop();
   },
   stop() {
+    clearTimeout(this.again); this.again = 0; this.turn = null;
     cancelAnimationFrame(this.raf);
     this.node?.stop(); this.node = null;
     if (this.only && this.playing) { this.only = null; this.buf = null; this.pos = this.back; if (sel) line.center((sel[0] + sel[1]) / 2); }
@@ -232,9 +244,19 @@ const P = {
 };
 
 /** Everything that is heard in the finished video, left and right. Preview and saved video both use this. */
+let mixer = null, mixId = 0;
+const mixing = new Map();
+function mixWorker() {
+  if (mixer) return mixer;
+  mixer = new Worker('mixwork.js', { type: 'module' });
+  mixer.onmessage = ({ data }) => { const w = mixing.get(data.id); mixing.delete(data.id); data.error ? w.no(new Error(data.error)) : w.ok(data.sides); };
+  mixer.onerror = (e) => { for (const w of mixing.values()) w.no(new Error(e.message || 'the mixing stopped')); mixing.clear(); mixer = song = null; };
+  return mixer;
+}
 function soundtrack() {
-  const music = S.music.id && song ? { sides: song.sides, level: S.music.level, repeat: S.music.repeat } : null;
-  return mix(D.cutAudio(sound()?.pcm || V.raw, keep), full(), music, hook && S.hook.sound !== 'none' ? { pcm: hookSound(S.hook.sound), at: hookSoundAt(hook), volume: S.hook.volume / 100 } : null);
+  const voice = D.cutAudio(sound()?.pcm || V.raw, keep), seconds = full(), music = S.music.id && song ? { level: S.music.level, repeat: S.music.repeat } : null;
+  const effect = (hook && S.hook.sound !== 'none' ? { pcm: hookSound(S.hook.sound), at: hookSoundAt(hook), volume: S.hook.volume / 100 } : null);
+  return new Promise((ok, no) => { mixing.set(++mixId, { ok, no }); mixWorker().postMessage({ id: mixId, voice, seconds, music, hook: effect }, [voice.buffer]); });
 }
 
 // ---------------------------------------------------------------- drawing
@@ -362,6 +384,7 @@ async function ensureSteady(strength) {
         const left = (performance.now() - from) / p * (1 - p) / 1000;
         $('busyMsg').textContent = `Measuring the shake in every frame… ${Math.round(p * 100)}%${p > 0.05 ? `, about ${left < 60 ? `${Math.ceil(left)} s` : `${Math.ceil(left / 60)} min`} left` : ''}`; tick(p);
       }, stop.signal);
+      keepPart('shake', signature(mine.file), mine.shake);
     }
     busy('Smoothing the movement…');
     mine.steady = { ...mine.steady, [strength]: await ask({ ...mine.shake, strength }) };
@@ -469,7 +492,7 @@ async function ensureSong({ id, start, name }) {
   const key = `${id}|${start}`;
   if (!id || song?.key === key) return true;
   P.stop(); songStop(); busy('Reading the song…');
-  try { const { open } = await readSong(id); song = { key, sides: await open.read(start, V.duration + 5) }; return true; }
+  try { const { open } = await readSong(id); const sides = await open.read(start, V.duration + 5); mixWorker().postMessage({ sides }, sides.map((x) => x.buffer)); song = { key }; return true; }
   catch (e) { console.error(e); toast(`${name} could not be used: ${e.message}.`); return false; }
   finally { busy(); }
 }
@@ -906,7 +929,46 @@ async function readText(file) {
 }
 
 // ---------------------------------------------------------------- opening a video
-async function load(file) {
+const signature = (f) => `${f.name}|${f.size}`;
+/** Saved choices, also from an older version of the app that did not have all of them. */
+function filled(saved) {
+  const s = { ...defaults(), ...saved };
+  for (const [k, v] of Object.entries(defaults())) if (v && typeof v === 'object' && !Array.isArray(v)) s[k] = { ...v, ...s[k] };
+  return s;
+}
+let keptText = '', keepTimer = 0;
+/** Writes down where the work is. Only when something changed. */
+function keepNow() {
+  clearTimeout(keepTimer);
+  if (!V?.ready) return;
+  const text = JSON.stringify({ of: signature(V.file), name: V.file.name, S, pos: P.only ? P.back : P.pos, seen: [...seen] });
+  if (text === keptText) return;
+  keptText = text;
+  try { keepWork(text); } catch (e) { console.error(e); }
+}
+function keepSoon() { clearTimeout(keepTimer); keepTimer = setTimeout(keepNow, 400); }
+setInterval(keepNow, 3000);
+
+/** Puts the kept choices back, with everything they need. What cannot be made again is switched off, and said. */
+async function putBack(work) {
+  const s = filled(work.S), of = signature(V.file), lost = [];
+  if (s.clean) {
+    const kept = await keptPart('clean', of);
+    if (kept?.strength === s.strength) { busy('Getting your work back…'); V.cleaned = { [s.strength]: { pcm: kept.pcm, ...await run('analyse', { pcm: kept.pcm }) } }; }
+    else if (!(await ensureClean(s.strength))) { s.clean = false; lost.push('the cleaned sound'); }
+  }
+  if (s.steady.on) {
+    V.shake = await keptPart('shake', of);
+    if (!(await ensureSteady(s.steady.strength))) { s.steady.on = false; lost.push('Stabilise'); }
+  }
+  if (s.music.id && !(await ensureSong(s.music))) { s.music.id = null; lost.push('the music'); }
+  S = s; for (const name of work.seen || []) seen.add(name);
+  P.pos = 0; refresh();
+  P.seek(Math.min(work.pos || 0, full()));
+  if (lost.length) toast(`Your work is back, but without ${lost.join(' and ')}. You can switch it on again.`);
+}
+
+async function load(file, work) {
   phone?.awake(true);
   try {
     $('startMsg').textContent = '';
@@ -919,6 +981,8 @@ async function load(file) {
     let peak = 0;
     for (const v of raw) if (Math.abs(v) > peak) peak = Math.abs(v);
     if (peak < 0.001) throw new Error('The sound in this video is silent, so there are no pauses to find.');
+    if (work && work.of !== signature(file)) work = null;
+    keepNow(); if (!work) forgetParts();
     if (V) { URL.revokeObjectURL(V.url); V.input.dispose(); }
     V = { ...src, file, raw, db, peaks, lufs, peak, cleaned: {}, repeats: [], thumbs: [], url: URL.createObjectURL(file) };
     V.lay = layOf(V, V.url);
@@ -930,6 +994,8 @@ async function load(file) {
     openTab(null);
     refresh();
     await V.lay;                                                           // before anything can be played, so it does not slow that down
+    if (work) await putBack(work);
+    V.ready = true; keepNow();
     busy();
     drawThumbs(V);
     await lookForRepeats();
@@ -965,7 +1031,11 @@ async function ensureClean(strength) {
   if (V.cleaned[strength]) return true;
   P.stop(); phone?.awake(true);
   busy('Cleaning the sound on your phone…');
-  try { V.cleaned = { [strength]: await run('clean', { pcm: V.raw, strength }, tick) }; return true; }
+  try {
+    V.cleaned = { [strength]: await run('clean', { pcm: V.raw, strength }, tick) };
+    keepPart('clean', signature(V.file), { strength, pcm: V.cleaned[strength].pcm });
+    return true;
+  }
   catch (e) { console.error(e); toast(`The sound could not be cleaned: ${e.message}`); return false; }
   finally { busy(); phone?.awake(false); }
 }
@@ -998,7 +1068,7 @@ async function save() {
       }), { chunked: true, chunkSize: 4 << 20 });
     } else target = new BufferTarget();
     await exportVideo({
-      src: V, sound: soundtrack(), hook, outro, masks: V.masks?.list, steady: steady(), keep, plan, zoomStyle: S.zoomStyle, focusY: S.focus / 100, short: S.size, shape: S.shape, fill: S.fill, move: S.move / 100, turn: S.turn, text, target, signal: stop.signal,
+      src: V, sound: await soundtrack(), hook, outro, masks: V.masks?.list, steady: steady(), keep, plan, zoomStyle: S.zoomStyle, focusY: S.focus / 100, short: S.size, shape: S.shape, fill: S.fill, move: S.move / 100, turn: S.turn, text, target, signal: stop.signal,
       onProgress: (p) => {
         const left = (performance.now() - started) / p * (1 - p) / 1000;
         $('busyMsg').textContent = `Saving your video… ${Math.round(p * 100)}%${p > 0.05 ? `, about ${left < 60 ? `${Math.ceil(left)} s` : `${Math.ceil(left / 60)} min`} left` : ''}`;
@@ -1052,10 +1122,18 @@ function onSlide(id, fn) {
   $(id).addEventListener('input', () => { change((s) => fn(s, Number($(id).value)), { undo: fresh }); fresh = false; });
   $(id).addEventListener('change', () => { fresh = true; });
 }
-$('pick').onclick = () => $('file').click();
-$('close').onclick = () => { P.stop(); $('file').click(); };
-$('file').onchange = () => { const f = $('file').files[0]; $('file').value = ''; if (f) load(f); };
-$('play').onclick = () => { if (P.playing) { P.stop(); P.show(true); } else P.start(); };
+// The work of last time. The person taps Continue; Android then hands over the same video without asking for it.
+let work = keptWork();
+$('again').hidden = !work?.S;
+if (work?.S) {
+  $('pick').className = 'wide'; $('againNote').textContent = `${phone?.restarted?.() ? 'The app had to start again. Your work is safe. ' : ''}Your last video, ${work.name}, is kept with all your edits.`;
+}
+let resuming = false;
+$('resume').onclick = () => { resuming = true; phone?.again?.(); $('file').click(); };
+$('pick').onclick = () => { resuming = false; $('file').click(); };
+$('close').onclick = () => { P.stop(); resuming = false; $('file').click(); };
+$('file').onchange = () => { const f = $('file').files[0]; $('file').value = ''; if (f) load(f, resuming ? work : null); };
+$('play').onclick = () => { if (P.playing || P.again) { P.stop(); P.show(true); } else P.start(); };
 /** Undo and Redo: takes the last state from one list and puts the present one in the other. */
 async function goBack(from, to) {
   const last = from[from.length - 1], sens = S.likeness;
@@ -1224,7 +1302,9 @@ $('export').onclick = save;
 $('share').onclick = () => phone?.share();
 new ResizeObserver(() => { if (V) { layoutFrame(); line.draw(); } }).observe($('stage'));
 new ResizeObserver(() => { if (V) line.draw(); }).observe($('line'));
-window.onHide = () => { songStop(); if (P.playing) { P.stop(); P.show(true); } };       // also called by Android when the app is left
+/** Android could not open the kept video: it was moved, deleted, or may no longer be read. */
+window.onLost = () => { $('startMsg').textContent = 'The video could not be opened by itself. Choose the same video once, and your edits come back.'; $('pick').onclick = () => $('file').click(); };
+window.onHide = () => { songStop(); if (P.playing) { P.stop(); P.show(true); } keepNow(); };       // also called by Android when the app is left
 document.addEventListener('visibilitychange', () => { if (document.hidden) window.onHide(); });
 /** Android's Back button: true means the app dealt with it. */
 window.onBack = () => {

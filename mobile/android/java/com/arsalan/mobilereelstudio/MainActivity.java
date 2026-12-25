@@ -15,6 +15,7 @@ import android.view.WindowManager;
 import android.database.Cursor;
 import android.provider.DocumentsContract;
 import android.util.Log;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -28,11 +29,14 @@ import android.webkit.WebViewClient;
 import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.RandomAccessFile;
 import java.util.Locale;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -47,6 +51,10 @@ public class MainActivity extends Activity {
     /** Pages ask for a song by this path and the song's id. */
     private static final String MUSIC = "/music/";
     private WebView web;
+    /** The page's process was stopped by Android and the app started it again. */
+    private static boolean restarted;
+    /** The page asked for the video of last time, so the picker is not needed. */
+    private volatile boolean sameVideo;
     private ValueCallback<Uri[]> picker;
     private Speech speech, english;
     /** The pack the person is choosing a file for. */
@@ -110,6 +118,7 @@ public class MainActivity extends Activity {
         }
         if (request != PICK_VIDEO || picker == null) return;
         Uri uri = result == RESULT_OK && data != null ? data.getData() : null;
+        if (uri != null) keepVideo(uri);
         picker.onReceiveValue(uri == null ? null : new Uri[] {uri});
         picker = null;
     }
@@ -125,6 +134,31 @@ public class MainActivity extends Activity {
         }
         getPreferences(MODE_PRIVATE).edit().putString("music", folder.toString()).apply();
         tell("onMusic", new JSONObject());
+    }
+
+    /** Remembers the video that was opened, so that the work can be continued later without choosing it again. */
+    private void keepVideo(Uri video) {
+        String type = getContentResolver().getType(video);
+        if (type != null && type.startsWith("text")) return;                // a script
+        String old = getPreferences(MODE_PRIVATE).getString("video", null);
+        try {
+            getContentResolver().takePersistableUriPermission(video, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            if (old != null && !old.equals(video.toString())) getContentResolver().releasePersistableUriPermission(Uri.parse(old), Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        } catch (SecurityException e) {
+            Log.w("MobileReelStudio", e);                                  // it can then not be opened by itself next time
+        }
+        getPreferences(MODE_PRIVATE).edit().putString("video", video.toString()).apply();
+    }
+
+    /** The video of last time, or null when it can no longer be read. */
+    private Uri lastVideo() {
+        String s = getPreferences(MODE_PRIVATE).getString("video", null);
+        if (s == null) return null;
+        try (AssetFileDescriptor f = getContentResolver().openAssetFileDescriptor(Uri.parse(s), "r")) {
+            return f == null ? null : Uri.parse(s);
+        } catch (IOException | RuntimeException e) {
+            return null;
+        }
     }
 
     private Uri musicFolder() {
@@ -196,7 +230,17 @@ public class MainActivity extends Activity {
         public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
             if (picker != null) picker.onReceiveValue(null);
             picker = callback;
-            Intent i = new Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE).setType(wanted(params));
+            if (sameVideo) {
+                sameVideo = false;
+                Uri video = lastVideo();
+                picker = null;
+                callback.onReceiveValue(video == null ? null : new Uri[] {video});
+                if (video == null) tell("onLost", new JSONObject());
+                return true;
+            }
+            // This picker, unlike the simpler one, lets the app open the same video again later.
+            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(wanted(params))
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
             try {
                 startActivityForResult(i, PICK_VIDEO);
             } catch (ActivityNotFoundException e) {
@@ -237,6 +281,14 @@ public class MainActivity extends Activity {
             }
         }
 
+        /** Android stopped the page, for example because memory ran out. Without this the whole app would close. */
+        @SuppressWarnings("unused")
+        public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+            restarted = true;
+            recreate();
+            return true;
+        }
+
         private String type(String path) {
             if (path.endsWith(".html")) return "text/html";
             if (path.endsWith(".js") || path.endsWith(".mjs")) return "text/javascript";
@@ -263,6 +315,42 @@ public class MainActivity extends Activity {
         private final File temp = new File(getCacheDir(), "saving.mp4");
         private RandomAccessFile out;
         private Uri saved;
+
+        /** The next request for a file gets the video of last time. */
+        @JavascriptInterface
+        public void again() {
+            sameVideo = true;
+        }
+
+        /** True once, after the page had to be started again. */
+        @JavascriptInterface
+        public boolean restarted() {
+            boolean was = restarted;
+            restarted = false;
+            return was;
+        }
+
+        /** Keeps the work. The old file is only replaced once the new one is complete. */
+        @JavascriptInterface
+        public void keep(String work) {
+            File next = new File(getFilesDir(), "work.new");
+            try (OutputStream to = new FileOutputStream(next)) {
+                to.write(work.getBytes(StandardCharsets.UTF_8));
+            } catch (IOException e) {
+                Log.w("MobileReelStudio", e);
+                return;
+            }
+            next.renameTo(new File(getFilesDir(), "work.json"));
+        }
+
+        @JavascriptInterface
+        public String kept() {
+            try {
+                return new String(Files.readAllBytes(new File(getFilesDir(), "work.json").toPath()), StandardCharsets.UTF_8);
+            } catch (IOException e) {
+                return "null";
+            }
+        }
 
         /** Opens the folder picker. onMusic is called when a folder was chosen. */
         @JavascriptInterface

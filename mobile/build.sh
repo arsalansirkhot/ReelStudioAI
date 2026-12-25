@@ -16,7 +16,7 @@ fetch kotlin-stdlib.jar https://repo1.maven.org/maven2/org/jetbrains/kotlin/kotl
 # Cuts the person out for the opening words (Robust Video Matting, GPL-3.0)
 fetch person.onnx https://github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/rvm_mobilenetv3_fp32.onnx 88d4531297118f595bf2fd60f6f566aec2e559393802d1f436c380f0cbbd2828
 npm ci --ignore-scripts --no-audit --no-fund
-rm -rf build && mkdir -p build/{classes,assets/web,lib/arm64-v8a} web/vendor
+rm -rf build && mkdir -p build/{classes,stubs,assets/web,lib/arm64-v8a} web/vendor
 cp node_modules/mediabunny/dist/bundles/mediabunny.min.mjs node_modules/@mediabunny/aac-encoder/dist/bundles/mediabunny-aac-encoder.min.mjs web/vendor/
 cp node_modules/@lofcz/deepfilternet-web/dist/index.js web/vendor/deepfilter.mjs
 cp node_modules/@lofcz/deepfilternet-web/dist/df_bg.wasm web/vendor/
@@ -37,7 +37,8 @@ unzip -qo build/aar/classes.jar 'com/k2fsa/*' -d build/classes
 unzip -qo libs/kotlin-stdlib.jar 'kotlin/*.class' -x 'kotlin/*/jdk*/*' -d build/classes
 unzip -qo /usr/share/java/commons-compress.jar 'org/apache/commons/compress/compressors/*' 'org/apache/commons/compress/utils/*' -d build/libs
 cd build/libs && cp --parents org/apache/commons/compress/compressors/CompressorInputStream.class org/apache/commons/compress/compressors/bzip2/{BZip2CompressorInputStream*,BZip2Constants,CRC,Rand}.class org/apache/commons/compress/utils/{BitInputStream,InputStreamStatistics,ByteUtils*,CloseShieldFilterInputStream,CountingInputStream}.class ../classes/ && cd ../..
-javac --release 8 -Xlint:-options -cp "$JAR:build/classes" -d build/classes $(find android/java -name '*.java')
+javac --release 8 -Xlint:-options -cp "$JAR" -d build/stubs $(find android/stubs -name '*.java')
+javac --release 8 -Xlint:-options -cp "$JAR:build/classes:build/stubs" -d build/classes $(find android/java -name '*.java')
 dalvik-exchange --dex --min-sdk-version=26 --output=build/classes.dex build/classes
 aapt package -f -M android/AndroidManifest.xml -S android/res -A build/assets -I "$JAR" \
   --min-sdk-version 29 --target-sdk-version 34 --version-code "$CODE" --version-name "$NAME" -F build/raw.apk

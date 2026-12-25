@@ -13,6 +13,7 @@
 <section id="start">
   <h1>MobileReelStudio</h1>
   <p>Clean the sound, cut pauses and repeats, then add subtitles and punch words. Your video stays on this phone.</p>
+  <div id="again" hidden><p id="againNote"></p><button class="main" id="resume">Continue</button></div>
   <button class="main" id="pick">Choose a video</button>
   <p id="startMsg" role="status"></p>
 </section>
@@ -193,6 +194,11 @@
       <p class="note" id="hookNote"></p>
       <div id="hookBox">
         <button id="hookPlay" class="wide">Play the hook</button>
+        <h2>Sound</h2>
+        <div class="choices" id="hookSound" role="radiogroup" aria-label="Sound of the hook">
+          <button data-v="shutter">Camera shutter</button><button data-v="whoosh">Whoosh</button><button data-v="none">No sound</button>
+        </div>
+        <label class="slide" id="hookVolumeRow"><span>Sound volume <b id="hookVolumeV"></b></span><input type="range" id="hookVolume" min="10" max="100" step="5"></label>
         <div id="introBox">
           <h2>Words</h2>
           <div id="hookOwnBox"><p class="note">Type the words here, or transcribe the video first and the app takes what you say.</p><input type="text" id="hookOwn" aria-label="Words for the opening" enterkeyhint="done"></div>
@@ -208,11 +214,6 @@
         <div class="choices" id="hookSpeed" role="radiogroup" aria-label="Speed of the hook">
           <button data-v="1">Normal</button><button data-v="1.5">A bit slower</button><button data-v="2">Slow</button>
         </div>
-        <h2>Sound</h2>
-        <div class="choices" id="hookSound" role="radiogroup" aria-label="Sound of the hook">
-          <button data-v="shutter">Shutter</button><button data-v="whoosh">Whoosh</button><button data-v="none">No sound</button>
-        </div>
-        <label class="slide" id="hookVolumeRow"><span>Sound volume <b id="hookVolumeV"></b></span><input type="range" id="hookVolume" min="10" max="100" step="5"></label>
       </div>
     </section>
     <section data-tab="outro" hidden>
