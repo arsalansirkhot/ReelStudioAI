@@ -1133,7 +1133,7 @@ async function save() {
       await new Promise((ok) => setTimeout(ok, 50));
       const r = phone.finish(name);
       if (r) throw new Error(r);
-      $('doneMsg').textContent = 'Saved to your gallery, in the MobileReelStudio album.';
+      $('doneMsg').textContent = phone.where?.() || 'Saved to your gallery, in the MobileReelStudio album.';
     } else {
       const a = document.createElement('a');
       a.href = URL.createObjectURL(new Blob([target.buffer], { type: 'video/mp4' })); a.download = name; a.click();

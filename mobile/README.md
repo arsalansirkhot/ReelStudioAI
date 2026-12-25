@@ -25,3 +25,8 @@ These follow the desktop app's Visual hook, Outro and Add audio pages. `web/hook
 ## Keeping the work
 
 `web/keep.js` writes the choices to a file a moment after every change, and keeps the cleaned sound and the measured shake in the browser's database. On the next start the page offers Continue: Android remembers the video and hands it over without showing the picker. If Android stops the page, for example when memory runs out, `onRenderProcessGone` starts it again. The sound of the edit is mixed in `web/mixwork.js`, away from the screen, and only once after the last move of a slider.
+
+## Trying a version on a laptop
+`laptop/` runs the same page in a phone-sized Chrome or Edge window on Windows; `phone.py` does what the Android side does
+(files, music folder, saving, keeping work, speech to text). After `build.sh`, `laptop/pack.sh NAME` makes the zip.
+`laptop/latest.json` names the newest zip and its SHA-256, and the laptop version fetches it by itself when it starts.
