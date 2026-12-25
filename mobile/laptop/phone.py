@@ -26,7 +26,8 @@ SAVED = Path.home() / "Videos" / "MobileReelStudio"
 PORT = 47811
 TOKEN = secrets.token_urlsafe(16)
 AUDIO = {".mp3", ".wav", ".m4a", ".aac", ".ogg", ".opus", ".flac", ".mka"}
-PACKS = {False: ("turbo", (674716297, 361080764, 816730)), True: ("large-v3", (766671985, 1008265203, 816730))}
+INDIC = "https://huggingface.co/Gowtham-Docglasses-AI/indic-conformer-600m-sherpa-onnx-int8/resolve/main/"
+WHISPER = {"english": ("speech", "turbo", (674716297, 361080764, 816730)), "translate": ("english", "large-v3", (766671985, 1008265203, 816730))}
 mimetypes.add_type("text/javascript", ".js")
 mimetypes.add_type("text/javascript", ".mjs")
 mimetypes.add_type("application/wasm", ".wasm")
@@ -71,12 +72,17 @@ class Settings:
 class Speech:
     """The same speech engine and the same files as on the phone (see Speech.java)."""
 
-    def __init__(self, to_english):
-        self.to_english = to_english
-        self.model, self.sizes = PACKS[to_english]
-        self.dir = DATA / ("english" if to_english else "speech")
-        self.names = [f"{self.model}-encoder.int8.onnx", f"{self.model}-decoder.int8.onnx", f"{self.model}-tokens.txt"]
-        self.url = f"https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-{self.model}.tar.bz2"
+    def __init__(self, kind):
+        self.kind = kind
+        self.indic = {"kokni": "mr", "hindi": "hi"}.get(kind)
+        if self.indic:
+            self.dir, self.names, self.sizes = DATA / kind, [f"indicconformer-{self.indic}.int8.onnx"], (658569148,)
+            self.url = f"{INDIC}{self.names[0]}?download=true"
+        else:
+            folder, model, self.sizes = WHISPER[kind]
+            self.dir = DATA / folder
+            self.names = [f"{model}-encoder.int8.onnx", f"{model}-decoder.int8.onnx", f"{model}-tokens.txt"]
+            self.url = f"https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-{model}.tar.bz2"
         self.engine = None
 
     def ready(self):
@@ -90,6 +96,8 @@ class Speech:
     def unpack(self, path):
         self.remove()
         self.dir.mkdir(parents=True)
+        if self.indic:
+            return self.copy(path)
         size, last = os.path.getsize(path), 0
         try:
             with open(path, "rb") as raw, tarfile.open(fileobj=raw, mode="r|bz2") as tar:
@@ -112,25 +120,45 @@ class Speech:
         self.remove()
         raise OSError("this is a different file")
 
-    def hear(self, pcm, languages):
+    def copy(self, path):
+        """The packs for Kokni and Hindi are one plain file."""
+        with open(path, "rb") as f:
+            f.seek(-min(2048, os.path.getsize(path)), 2)
+            if os.path.getsize(path) != self.sizes[0] or f"{self.indic}-masked".encode() not in f.read():
+                self.remove()
+                raise OSError(f"this is a different file. It should be {self.names[0]}")
+            f.seek(0)
+            with open(self.dir / self.names[0], "wb") as to:
+                while block := f.read(1 << 23):
+                    to.write(block)
+                    tell("onPack", {"part": to.tell() / self.sizes[0]})
+
+    def hear(self, pcm):
         import numpy as np
         import sherpa_onnx
-        if self.engine is None:
+        threads = max(2, min(8, (os.cpu_count() or 4) // 2))
+        if self.engine is None and self.indic:
+            self.engine = sherpa_onnx.OfflineRecognizer.from_nemo_ctc(
+                model=str(self.dir / self.names[0]), tokens=str(WEB / "speech-tokens.txt"), num_threads=threads)
+        elif self.engine is None:
             e, d, t = (str(self.dir / n) for n in self.names)
+            abroad = self.kind == "translate"
             self.engine = sherpa_onnx.OfflineRecognizer.from_whisper(
-                encoder=e, decoder=d, tokens=t, language="hi" if self.to_english else "",
-                task="translate" if self.to_english else "transcribe", num_threads=max(2, min(8, (os.cpu_count() or 4) // 2)))
+                encoder=e, decoder=d, tokens=t, language="hi" if abroad else "", task="translate" if abroad else "transcribe", num_threads=threads)
         stream = self.engine.create_stream()
-        if not self.to_english:
-            stream.set_option("language_candidates", languages)
-        stream.set_option("max_tokens_per_second", "30")
-        stream.set_option("max_context_tokens", "440")
+        if not self.indic:
+            if self.kind == "english":
+                stream.set_option("language_candidates", "en")
+            stream.set_option("max_tokens_per_second", "30")
+            stream.set_option("max_context_tokens", "440")
         stream.accept_waveform(16000, np.frombuffer(pcm, np.int16).astype(np.float32) / 32768)
         self.engine.decode_stream(stream)
-        return stream.result.text.strip(), "".join(c for c in stream.result.lang if c.isalpha())
+        r = stream.result
+        heard = {"text": r.text.strip(), "lang": "".join(c for c in r.lang if c.isalpha())}
+        return {**heard, "tokens": list(r.tokens), "times": list(r.timestamps)} if self.indic else heard
 
 
-speech = {k: Speech(k) for k in PACKS}
+speech = {k: Speech(k) for k in ("kokni", "hindi", "english", "translate")}
 jobs = queue.Queue()                                                       # speech work is done one after the other
 
 
@@ -219,17 +247,17 @@ class Phone:
         if Phone.last and os.name == "nt":
             subprocess.Popen(["explorer", "/select,", str(Phone.last)])
 
-    def packReady(self, to_english):
-        return speech[bool(to_english)].ready()
+    def packReady(self, kind):
+        return speech[kind].ready()
 
-    def packGet(self, to_english):
-        webbrowser.open(speech[bool(to_english)].url)
+    def packGet(self, kind):
+        webbrowser.open(speech[kind].url)
 
-    def packOpen(self, to_english):
-        pack = speech[bool(to_english)]
+    def packOpen(self, kind):
+        pack = speech[kind]
 
         def choose():
-            path = dialog("file", "Choose the downloaded speech pack", [["Speech pack", "*.bz2"]])
+            path = dialog("file", "Choose the downloaded speech pack", [["Speech pack", "*.onnx *.bz2"]])
             if not path:
                 return
 
@@ -243,17 +271,16 @@ class Phone:
             jobs.put(unpack)
         threading.Thread(target=choose, daemon=True).start()
 
-    def packRemove(self, to_english):
+    def packRemove(self, kind):
         def remove():
-            speech[bool(to_english)].remove()
+            speech[kind].remove()
             tell("onPack", {"ready": False})
         jobs.put(remove)
 
-    def hear(self, number, data, languages, to_english):
+    def hear(self, number, data, kind):
         def listen():
             try:
-                text, lang = speech[bool(to_english)].hear(base64.b64decode(data), languages)
-                tell("onHeard", {"id": number, "text": text, "lang": lang})
+                tell("onHeard", {"id": number, **speech[kind].hear(base64.b64decode(data))})
             except Exception as e:
                 tell("onHeard", {"id": number, "error": str(e)})
         jobs.put(listen)

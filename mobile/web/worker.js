@@ -2,7 +2,7 @@ import { CLEANING, FRAME, RATE, peaks, pieces, to16k, levels, speechThreshold, f
 import { createVoice, matchScript, readAloud, sentences, timeWords } from './script.js';
 import { followScript, isEnglish, roman, splitLines, takeOver, unstick } from './transcript.js';
 import { wordsOf } from './text.js';
-import { mySpelling, useFixes } from './words.js';
+import { englishIn, mySpelling, tidy, useFixes } from './words.js';
 import { DeepFilter } from './vendor/deepfilter.mjs';
 
 let voice;
@@ -14,6 +14,17 @@ function spread(words, db) {
   let at = 0;
   const when = (letters) => loud[Math.min(loud.length - 1, Math.floor(letters / all * loud.length))] * FRAME;
   return words.map((w) => { const from = when(at); at += w.length + 1; return [from, Math.max(from + 0.04, when(at - 0.01))]; });
+}
+/** The engine for Kokni and Hindi says itself when each word begins. tokens: pieces of words, where a space begins a new word. */
+function fromTokens(tokens, times, length) {
+  const words = [];
+  tokens.forEach((t, i) => {
+    if (/^[ \u2581]/.test(t) || !words.length) words.push({ text: '', from: times[i], last: times[i] });
+    const w = words[words.length - 1];
+    w.text += t.replace(/[ \u2581]/g, ''); w.last = times[i];
+  });
+  const real = words.map((w) => ({ ...w, text: tidy(w.text) })).filter((w) => w.text);
+  return real.map((w, i) => ({ text: w.text, from: Math.max(0, w.from - 0.06), to: Math.max(w.from + 0.04, Math.min(real[i + 1] ? real[i + 1].from - 0.06 : length, w.last + 0.22)) }));
 }
 const speaker = async () => (voice ??= await createVoice(async () => (await import('./vendor/espeak-ng.js')).default()));
 const jobs = {
@@ -32,14 +43,15 @@ const jobs = {
     const say = await speaker(), wanted = wordsOf(script).map((w) => (language === 'english' ? w : roman(w))), all = [];
     heard.forEach((part, n) => {
       tick(n / heard.length);
-      const sound = pcm.slice(part.from * RATE, part.to * RATE), db = levels(sound), said = sentences(unstick(part.text));
+      const sound = pcm.slice(part.from * RATE, part.to * RATE), db = levels(sound), timed = part.tokens?.length ? fromTokens(part.tokens, part.times, part.to - part.from) : null, said = timed ? (timed.length ? [timed.map((w) => w.text).join(' ')] : []) : sentences(unstick(part.text));
       if (!said.length) return;
       const long = pauses.filter((p) => p.length > 0.3 && p.at > part.from && p.at < part.to);
       const time = (text) => (abroad ? spread(wordsOf(text), db) : timeWords(sound, db, readAloud([text], part.lang === 'en' ? 'english' : language, say)[0], long.map((p) => p.at - part.from)));
-      const texts = said.flatMap(wordsOf), times = time(texts.join(' '));
+      const texts = said.flatMap(wordsOf), times = timed ? timed.map((w) => [w.from, w.to]) : time(texts.join(' '));
       let k = 0;
       for (const line of said) {
-        let words = wordsOf(line).map((text) => { const [from, to] = times[k++] || [0, 0]; return { text: language === 'english' ? text : mySpelling(text, desktop?.usual), raw: text, from: part.from + from, to: part.from + to }; });
+        const inLine = wordsOf(line), english = language === 'english' ? [] : englishIn(inLine);
+        let words = inLine.map((text, i) => { const [from, to] = times[k++] || [0, 0]; return { text: language === 'english' ? text : mySpelling(text, desktop?.usual, english[i]), raw: text, from: part.from + from, to: part.from + to }; });
         const script = wanted.length ? followScript(words, wanted) : { words, used: false };
         words = (desktop ? useFixes(script.words, desktop.fixes) : script.words).map((w) => ({ ...w, text: w.script ? w.text : w.text.replace(/[\p{L}\p{M}\p{N}'’-]+/u, (bare) => fixes[bare.toLowerCase()] || bare) }));
         words[words.length - 1].last = true;
@@ -57,7 +69,7 @@ const jobs = {
     const lines = [];
     for (let from = 0, k = 0; k < all.length; k++) {
       if (!all[k].last && k < all.length - 1) continue;
-      for (const piece of splitLines(all.slice(from, k + 1), pauses)) lines.push({ words: piece, script: piece.some((w) => w.script), swapped: piece.map((w) => w.was).filter(Boolean) });
+      for (const piece of splitLines(all.slice(from, k + 1), pauses)) lines.push({ words: piece, raws: piece.filter((w) => w.raw !== '').map((w) => (w.script ? null : w.raw ?? null)), script: piece.some((w) => w.script), swapped: piece.map((w) => w.was).filter(Boolean) });
       from = k + 1;
     }
     return { lines };

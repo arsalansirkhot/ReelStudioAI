@@ -10,13 +10,13 @@ Third-party parts: Poppins, Anton and Figtree fonts (OFL), eSpeak NG (GPL-3.0, r
 
 ## Transcribing
 
-`Speech.java` runs OpenAI's Whisper large-v3-turbo on the phone with sherpa-onnx (`build.sh` fetches the library). The 1 GB of Whisper files are not in the app: the person downloads one file in the browser, once, and picks it in the app, so the app still needs no internet permission. `web/transcript.js` turns the result into English letters, takes over the script's spelling, learns spellings from corrections, and breaks lines. `timeWords` in `web/script.js` finds when each word is said. Whisper does not know Kokni; it is heard as Hindi, and never as English, because the engine then makes up an English text. With a script, `takeOver` puts in the script's sentences where they fit the sound.
+`Speech.java` runs the speech engines on the phone with sherpa-onnx (`build.sh` fetches the library). Kokni and Hindi use AI4Bharat's IndicConformer 600M (MIT), one 659 MB file for each; Kokni uses the Marathi one, the nearest language it knows. English uses OpenAI's Whisper large-v3-turbo. None of these files are in the app: the person downloads one in the browser, once, and picks it in the app, so the app still needs no internet permission. `web/transcript.js` turns the result into English letters, takes over the script's spelling, learns spellings from corrections, and breaks lines. `timeWords` in `web/script.js` finds when each word is said. `web/words.js` spells words the person's way: from a private words file they load (never in this repository), from the corrections they make (`lessons`), and for English words from `web/english.js`. With a script, `takeOver` puts in the script's sentences where they fit the sound.
 
-Kokni and Hindi can also be put into English. Turbo cannot translate, so this uses a second download, Whisper large-v3 (1.1 GB). Its Hindi is good; its Kokni is often wrong and needs checking.
+Kokni and Hindi can also be put into English. This uses another download, Whisper large-v3 (1.1 GB). Its Hindi is good; its Kokni is often wrong and needs checking.
 
 ## Hook, outro and music
 
-These follow the desktop app's Visual hook, Outro and Add audio pages. `web/hook.js` draws the opening and the end card, for the preview and the saved video alike. For the opening words, `web/cutout.js` cuts the person out of the first seconds in the background, and `drawPerson` in `export.js` puts them in front of the words. `web/music.js` mixes the music under the voice and makes the hook's two sounds itself. The person picks a music folder once; Android then lets the app read that folder and nothing else, so no permission is needed.
+These follow the desktop app's Visual hook, Outro and Add audio pages. `web/hook.js` draws the opening and the end card, for the preview and the saved video alike. For the opening words, `web/cutout.js` cuts the person out of the first seconds in the background, and `drawPerson` in `export.js` puts them in front of the words. `web/music.js` mixes the music under the voice and makes the hook's two sounds itself; the desktop app's own shutter, which is not in this repository, can come with the private words file. The person picks a music folder once; Android then lets the app read that folder and nothing else, so no permission is needed.
 
 ## Stabilising
 

@@ -1,6 +1,7 @@
 package com.arsalan.mobilereelstudio;
 
 import com.k2fsa.sherpa.onnx.OfflineModelConfig;
+import com.k2fsa.sherpa.onnx.OfflineNemoEncDecCtcModelConfig;
 import com.k2fsa.sherpa.onnx.OfflineRecognizer;
 import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig;
 import com.k2fsa.sherpa.onnx.OfflineRecognizerResult;
@@ -18,10 +19,14 @@ import java.io.InputStream;
 import java.io.OutputStream;
 
 /**
- * Turns speech into text on the phone with OpenAI's Whisper, run by sherpa-onnx. There are two sets of files: the quick
- * large-v3-turbo writes down what is said, and large-v3 puts Hindi and Kokni into English, which turbo cannot do.
+ * Turns speech into text on the phone, with sherpa-onnx. There is a set of files for each job: AI4Bharat's IndicConformer
+ * writes down Kokni and Hindi, OpenAI's Whisper large-v3-turbo English, and Whisper large-v3 puts Kokni and Hindi into
+ * English, which the others cannot do. For Kokni the Marathi file is used: on real Kokni reels it did better than the
+ * Konkani one.
  */
 class Speech {
+    private static final String INDIC = "https://huggingface.co/Gowtham-Docglasses-AI/indic-conformer-600m-sherpa-onnx-int8/resolve/main/";
+    private static final long INDIC_SIZE = 658569148L;
     private static final long[] TURBO = {674716297L, 361080764L, 816730L}, LARGE = {766671985L, 1008265203L, 816730L};
 
     interface Progress {
@@ -31,6 +36,10 @@ class Speech {
 
     private final File dir;
     private final boolean toEnglish;
+    /** "mr" or "hi" for IndicConformer, null for Whisper. */
+    private final String indic;
+    /** The list of word pieces for IndicConformer, which is part of the app. */
+    private final File pieces;
     /** What the app keeps from the official download, and how large each file is. */
     private final String[] names;
     private final long[] sizes;
@@ -38,9 +47,18 @@ class Speech {
     final String pack;
     private OfflineRecognizer engine;
 
-    Speech(File dir, boolean toEnglish) {
+    /** kind: "kokni", "hindi", "english" or "translate" (into English). */
+    Speech(File dir, String kind, File pieces) {
         this.dir = dir;
-        this.toEnglish = toEnglish;
+        this.pieces = pieces;
+        toEnglish = kind.equals("translate");
+        indic = kind.equals("kokni") ? "mr" : kind.equals("hindi") ? "hi" : null;
+        if (indic != null) {
+            names = new String[] {"indicconformer-" + indic + ".int8.onnx"};
+            sizes = new long[] {INDIC_SIZE};
+            pack = INDIC + names[0] + "?download=true";
+            return;
+        }
         String model = toEnglish ? "large-v3" : "turbo";
         names = new String[] {model + "-encoder.int8.onnx", model + "-decoder.int8.onnx", model + "-tokens.txt"};
         sizes = toEnglish ? LARGE : TURBO;
@@ -62,7 +80,7 @@ class Speech {
         for (String name : names) new File(dir, name).delete();
     }
 
-    /** Unpacks the downloaded .tar.bz2 into the app's own storage. */
+    /** Puts the downloaded file into the app's own storage: a .tar.bz2 is unpacked, IndicConformer is one plain file. */
     void unpack(InputStream download, final Progress progress) throws IOException {
         remove();
         dir.mkdirs();
@@ -83,6 +101,10 @@ class Speech {
                 return c;
             }
         };
+        if (indic != null) {
+            copy(counted);
+            return;
+        }
         try (InputStream tar = new BZip2CompressorInputStream(counted)) {
             byte[] head = new byte[512], buf = new byte[1 << 16];
             while (true) {
@@ -111,6 +133,25 @@ class Speech {
         throw new IOException("this is a different file");
     }
 
+    private void copy(InputStream from) throws IOException {
+        byte[] buf = new byte[1 << 20], end = new byte[2048];
+        long size = 0;
+        try (OutputStream to = new FileOutputStream(new File(dir, names[0]))) {
+            for (int n; (n = from.read(buf)) > 0; size += n) {
+                to.write(buf, 0, n);
+                int keep = Math.min(n, end.length);                         // the last bytes say which language it is for
+                System.arraycopy(end, keep, end, 0, end.length - keep);
+                System.arraycopy(buf, n - keep, end, end.length - keep, keep);
+            }
+        } catch (IOException e) {
+            remove();
+            throw e;
+        }
+        if (size == INDIC_SIZE && new String(end, "ISO-8859-1").contains(indic + "-masked")) return;
+        remove();
+        throw new IOException("this is a different file. It should be " + names[0]);
+    }
+
     private static void fill(InputStream in, byte[] to) throws IOException {
         for (int at = 0, n; at < to.length; at += n) {
             n = in.read(to, at, to.length - at);
@@ -120,20 +161,25 @@ class Speech {
 
     /**
      * @param pcm       16 kHz, 16-bit little-endian, at most 30 seconds
-     * @param languages the languages it may be, such as "hi,en"; the engine picks one of them for this piece
-     * @return the text and the language that was picked
+     * @return what was heard; IndicConformer also says when each piece of a word begins
      */
-    String[] hear(byte[] pcm, String languages) {
+    OfflineRecognizerResult hear(byte[] pcm) {
         if (engine == null) {
-            OfflineWhisperModelConfig whisper = new OfflineWhisperModelConfig();
-            whisper.setEncoder(new File(dir, names[0]).getPath());
-            whisper.setDecoder(new File(dir, names[1]).getPath());
-            whisper.setLanguage(toEnglish ? "hi" : "");
-            whisper.setTask(toEnglish ? "translate" : "transcribe");
             OfflineModelConfig model = new OfflineModelConfig();
-            model.setWhisper(whisper);
-            model.setTokens(new File(dir, names[2]).getPath());
-            model.setModelType("whisper");
+            if (indic != null) {
+                model.setNemo(new OfflineNemoEncDecCtcModelConfig());
+                model.getNemo().setModel(new File(dir, names[0]).getPath());
+                model.setTokens(pieces.getPath());
+            } else {
+                OfflineWhisperModelConfig whisper = new OfflineWhisperModelConfig();
+                whisper.setEncoder(new File(dir, names[0]).getPath());
+                whisper.setDecoder(new File(dir, names[1]).getPath());
+                whisper.setLanguage(toEnglish ? "hi" : "");
+                whisper.setTask(toEnglish ? "translate" : "transcribe");
+                model.setWhisper(whisper);
+                model.setTokens(new File(dir, names[2]).getPath());
+                model.setModelType("whisper");
+            }
             model.setNumThreads(Math.max(2, Math.min(6, Runtime.getRuntime().availableProcessors() - 2)));
             OfflineRecognizerConfig config = new OfflineRecognizerConfig();
             config.setModelConfig(model);
@@ -143,14 +189,14 @@ class Speech {
         for (int i = 0; i < x.length; i++) x[i] = (short) (pcm[2 * i] & 0xff | pcm[2 * i + 1] << 8) / 32768f;
         OfflineStream s = engine.createStream();
         try {
-            if (!toEnglish) s.setOption("language_candidates", languages);
-            // Hindi letters take many more tokens than English; the usual limit would cut the text short.
-            s.setOption("max_tokens_per_second", "30");
-            s.setOption("max_context_tokens", "440");
+            if (indic == null) {
+                if (!toEnglish) s.setOption("language_candidates", "en");
+                s.setOption("max_tokens_per_second", "30");                 // the usual limit can cut the text short
+                s.setOption("max_context_tokens", "440");
+            }
             s.acceptWaveform(x, 16000);
             engine.decode(s);
-            OfflineRecognizerResult r = engine.getResult(s);
-            return new String[] {r.getText().trim(), r.getLang().replaceAll("[^a-z]", "")};
+            return engine.getResult(s);
         } finally {
             s.release();
         }

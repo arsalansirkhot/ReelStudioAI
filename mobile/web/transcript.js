@@ -19,7 +19,7 @@ const USUAL = {
 const CONS = {
   'क': 'k', 'ख': 'kh', 'ग': 'g', 'घ': 'gh', 'ङ': 'n', 'च': 'ch', 'छ': 'chh', 'ज': 'j', 'झ': 'jh', 'ञ': 'n', 'ट': 't', 'ठ': 'th', 'ड': 'd', 'ढ': 'dh',
   'ण': 'n', 'त': 't', 'थ': 'th', 'द': 'd', 'ध': 'dh', 'न': 'n', 'प': 'p', 'फ': 'ph', 'ब': 'b', 'भ': 'bh', 'म': 'm', 'य': 'y', 'र': 'r', 'ल': 'l',
-  'ळ': 'l', 'व': 'w', 'श': 'sh', 'ष': 'sh', 'स': 's', 'ह': 'h',
+  'ळ': 'l', 'ऱ': 'r', 'ऩ': 'n', 'ऴ': 'l', 'व': 'w', 'श': 'sh', 'ष': 'sh', 'स': 's', 'ह': 'h',
 };
 const NUKTA = {
   'क': 'q', 'ख': 'kh', 'ग': 'g', 'ज': 'z', 'ड': 'd', 'ढ': 'dh', 'फ': 'f',
@@ -52,7 +52,7 @@ function spell(word) {
     } else if (VOWELS[ch] || SIGNS[ch]) units.push(['', VOWELS[ch] || SIGNS[ch], false]);
     else if (ch === 'ं' || ch === 'ँ') { if (units.length) units[units.length - 1][3] = true; else units.push(['', '', false, true]); }
     else if (ch === 'ः') units.push(['', 'h', false]);
-    else if (ch !== '़') units.push([ch, '', false]);
+    else if (!'़\u200c\u200d'.includes(ch)) units.push([ch, '', false]);
   }
   const last = units.length - 1;
   if (last < 0) return '';

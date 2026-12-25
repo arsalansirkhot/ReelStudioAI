@@ -34,11 +34,15 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.RandomAccessFile;
+import java.util.HashMap;
 import java.util.Locale;
+import java.util.Map;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+
+import com.k2fsa.sherpa.onnx.OfflineRecognizerResult;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -58,7 +62,8 @@ public class MainActivity extends Activity {
     /** The picker that is open is for a video, and not for a script or a word list. */
     private boolean forVideo;
     private ValueCallback<Uri[]> picker;
-    private Speech speech, english;
+    /** The speech packs: kokni, hindi, english and translate. */
+    private final Map<String, Speech> packs = new HashMap<>();
     /** The pack the person is choosing a file for. */
     private Speech choosing;
     /** The speech engine is used from this one thread only. */
@@ -67,8 +72,17 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        speech = choosing = new Speech(new File(getNoBackupFilesDir(), "speech"), false);
-        english = new Speech(new File(getNoBackupFilesDir(), "english"), true);
+        File files = getNoBackupFilesDir(), pieces = new File(files, "speech-tokens.txt");
+        try (InputStream from = getAssets().open("web/speech-tokens.txt"); OutputStream to = new FileOutputStream(pieces)) {
+            byte[] buf = new byte[1 << 16];
+            for (int n; (n = from.read(buf)) > 0; ) to.write(buf, 0, n);
+        } catch (IOException e) {
+            Log.w("MobileReelStudio", e);
+        }
+        packs.put("kokni", new Speech(new File(files, "kokni"), "kokni", pieces));
+        packs.put("hindi", new Speech(new File(files, "hindi"), "hindi", pieces));
+        packs.put("english", new Speech(new File(files, "speech"), "english", pieces));       // these two folders keep
+        packs.put("translate", new Speech(new File(files, "english"), "translate", pieces));  // the names of older versions
         web = new WebView(this);
         web.setBackgroundColor(0xff0b0b0c);
         WebSettings s = web.getSettings();
@@ -164,10 +178,6 @@ public class MainActivity extends Activity {
     private Uri musicFolder() {
         String s = getPreferences(MODE_PRIVATE).getString("music", null);
         return s == null ? null : Uri.parse(s);
-    }
-
-    private Speech pack(boolean toEnglish) {
-        return toEnglish ? english : speech;
     }
 
     /** Calls a function of the page with one object. */
@@ -467,17 +477,17 @@ public class MainActivity extends Activity {
             });
         }
 
-        /** Is the speech pack on this phone? There is a second one for subtitles in English. */
+        /** Is the speech pack on this phone? There is one for each language, and one for putting Kokni and Hindi into English. */
         @JavascriptInterface
-        public boolean packReady(boolean toEnglish) {
-            return pack(toEnglish).ready();
+        public boolean packReady(String kind) {
+            return packs.get(kind).ready();
         }
 
         /** Opens the download in the phone's browser, because this app itself has no internet access. */
         @JavascriptInterface
-        public String packGet(boolean toEnglish) {
+        public String packGet(String kind) {
             try {
-                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(pack(toEnglish).pack)));
+                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(packs.get(kind).pack)));
                 return null;
             } catch (ActivityNotFoundException e) {
                 return "no browser was found";
@@ -486,8 +496,8 @@ public class MainActivity extends Activity {
 
         /** Lets the person choose the downloaded file. The page hears about it through onPack. */
         @JavascriptInterface
-        public String packOpen(boolean toEnglish) {
-            choosing = pack(toEnglish);
+        public String packOpen(String kind) {
+            choosing = packs.get(kind);
             try {
                 startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), PICK_PACK);
                 return null;
@@ -497,11 +507,11 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public void packRemove(final boolean toEnglish) {
+        public void packRemove(final String kind) {
             listener.execute(new Runnable() {
                 @Override
                 public void run() {
-                    pack(toEnglish).remove();
+                    packs.get(kind).remove();
                     tell("onPack", object("ready", false));
                 }
             });
@@ -509,20 +519,22 @@ public class MainActivity extends Activity {
 
         /** Writes down one piece of speech. The page gets the answer through onHeard. */
         @JavascriptInterface
-        public void hear(final int id, final String base64, final String languages, final boolean toEnglish) {
+        public void hear(final int id, final String base64, final String kind) {
             listener.execute(new Runnable() {
                 @Override
                 public void run() {
-                    Speech speech = pack(toEnglish);
+                    Speech speech = packs.get(kind);
                     try {
                         if (!speech.awake()) {
                             ActivityManager.MemoryInfo memory = new ActivityManager.MemoryInfo();
                             ((ActivityManager) getSystemService(ACTIVITY_SERVICE)).getMemoryInfo(memory);
-                            if (memory.availMem < (toEnglish ? 2600L : 1700L) << 20) throw new IOException("the phone is low on memory. Close other apps and try again");
+                            if (memory.availMem < (kind.equals("translate") ? 2600L : kind.equals("english") ? 1700L : 1300L) << 20) throw new IOException("the phone is low on memory. Close other apps and try again");
                         }
-                        String[] r = speech.hear(Base64.decode(base64, Base64.DEFAULT), languages);
-                        tell("onHeard", object("id", id, "text", r[0], "lang", r[1]));
-                    } catch (IOException | RuntimeException | LinkageError e) {
+                        OfflineRecognizerResult r = speech.hear(Base64.decode(base64, Base64.DEFAULT));
+                        JSONObject heard = object("id", id, "text", r.getText().trim(), "lang", r.getLang().replaceAll("[^a-z]", ""));
+                        if (!kind.equals("english") && !kind.equals("translate")) heard.put("tokens", new JSONArray(r.getTokens())).put("times", new JSONArray(r.getTimestamps()));
+                        tell("onHeard", heard);
+                    } catch (IOException | RuntimeException | org.json.JSONException | LinkageError e) {
                         tell("onHeard", object("id", id, "error", reason(e)));
                     }
                 }
@@ -535,8 +547,7 @@ public class MainActivity extends Activity {
             listener.execute(new Runnable() {
                 @Override
                 public void run() {
-                    speech.close();
-                    english.close();
+                    for (Speech pack : packs.values()) pack.close();
                 }
             });
         }

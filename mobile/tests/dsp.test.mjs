@@ -109,13 +109,27 @@ console.log('cleaning ok');
 }
 {
   const M = await import('../web/words.js');
-  const file = { profiles: { Kokni: { projects: { a: { text: 'Aamchya gaavan khoop zaada hayt. gaavan', pairs: { 'gaon\tgaavan': 2, 'main\tmi': 1, 'main\tmain': 3, 'jannatmada\tJannat manda': 1 } } }, manual: { 'आहे': 'haay' }, blocked_keys: [], extra_words: 'Dapoli' }, Hindi: {} } };
+  const file = { profiles: { Kokni: { projects: { a: { text: 'Aamchya gaavan khoop zaada hayt. gaavan', pairs: { 'gaon\tgaavan': 2, 'main\tmi': 1, 'main\tmain': 3, 'rajwada\tJannat manda': 1 } } }, manual: { 'आहे': 'haay' }, blocked_keys: [], extra_words: 'Dapoli' }, Hindi: {} } };
   const { kokni, hindi } = M.readDesktop(JSON.stringify(file));
-  assert.deepEqual(kokni.fixes, { gaon: 'gaavan', jannatmada: 'Jannat manda', 'आहे': 'haay' }); assert.equal(hindi.reels, 0);
+  assert.deepEqual(kokni.fixes, { gaon: 'gaavan', rajwada: 'Jannat manda', 'आहे': 'haay' }); assert.equal(hindi.reels, 0);
   assert.equal(M.mySpelling('खूप,', kokni.usual), 'khoop,'); assert.equal(M.mySpelling('डापोली', kokni.usual), 'Dapoli'); assert.equal(M.mySpelling('video', kokni.usual), 'video');
-  const fixed = M.useFixes([{ text: 'aahe', raw: 'आहे', from: 0, to: 1 }, { text: 'jannatmada.', from: 1, to: 2 }, { text: 'gaon', script: true, from: 2, to: 3 }, { text: 'mi', from: 3, to: 4 }], kokni.fixes);
+  const fixed = M.useFixes([{ text: 'aahe', raw: 'आहे', from: 0, to: 1 }, { text: 'rajwada.', from: 1, to: 2 }, { text: 'gaon', script: true, from: 2, to: 3 }, { text: 'mi', from: 3, to: 4 }], kokni.fixes);
   assert.deepEqual(fixed.map((w) => w.text), ['haay', 'Jannat', 'manda.', 'gaon', 'mi']); near(fixed[2].to, 2);
   assert.throws(() => M.readDesktop('{}'));
+  // What a corrected line teaches comes back the next time the engine writes the same words
+  const heard = ['तुम्हाला', 'टेबल', 'पाणी', 'राज', 'वाडा', null], none = { usual: {}, fixes: {} };
+  const taught = M.lessons(heard, 'Tumalaa table paani rajwada gaon.', none);
+  assert.deepEqual(taught, { 'तुम्हाला': 'tumalaa', 'राज वाडा': 'rajwada' });
+  const again = heard.slice(0, 5), eng = M.englishIn(again);
+  assert.equal(M.useFixes(again.map((t, i) => ({ text: M.mySpelling(t, {}, eng[i]), raw: t, from: i, to: i + 1 })), taught).map((w) => w.text).join(' '), 'tumalaa table paani rajwada');
+  assert.deepEqual(M.lessons(['ताईचा', 'हो', 'टेबल'], 'tai chhay ho table', { usual: {}, fixes: { 'ताईचा': 'tai cha' } }), { 'ताईचा': 'tai chhay' });
+  assert.deepEqual(M.lessons(['हो', null, 'गाव'], 'ho mazha gaav', none), { 'गाव': 'gaav' });
+  assert.equal(M.mySpelling('सुऱ्या', {}), 'surya');
+  assert.deepEqual(M.lessons(again, 'tumalaa table paani rajwada', { usual: {}, fixes: taught }), {});
+  assert.deepEqual(M.englishIn('दिस इज द टाइम'.split(' ')), ['this', 'is', 'the', 'time']); assert.equal(M.englishIn(['इज', 'गाव', 'मदी'])[0], undefined);
+  assert.equal(M.tidy('गोोल हिं्मत'), 'गोल हिंमत');
+  const file2 = { app: 'MobileReelStudio', kokni: { taught: true, fixes: { a: 'b' }, usual: { x: 'y' }, reels: 1 }, hindi: { taught: true, fixes: {}, usual: {}, reels: 1 } };
+  assert.equal(M.joinWords(M.readDesktop(JSON.stringify(file2)), M.readDesktop(JSON.stringify(file))).kokni.fixes.a, 'b');
   const X = await import('../web/text.js'), sub = X.subtitlePlan({ heard: true, lines: ['ek don teen'], takes: [{ line: 0, words: [[0, 1, 1.4], [1, 1.5, 2], [2, 2, 2.5]] }] }, [[0, 5]], { count: 4, plain: true })[0];
   assert.deepEqual([0.5, 1.2, 1.7, 2.1, 3].map((t) => X.saidAt(sub, t)), [-1, 0, 1, 2, -1]);
 }
@@ -134,7 +148,10 @@ console.log('transcript ok');
   assert.ok(Math.max(...only(M.mix(voice, 9, { sides: song(), level: 'soft', repeat: false }, null)[0]).slice(4.1 * R, 6 * R)) < 1e-6);   // not repeated
   const plain = M.mix(voice, 9, null, null); assert.deepEqual(plain[0], voice); assert.equal(plain[0], plain[1]);
   const alone = M.mix(tone(5, 0), 5, { sides: song(), level: 'soft', repeat: true }, null)[0]; near(D.loudness(alone), -16, 1);
-  const loud = M.mix(tone(1, 0.97), 1, null, { pcm: M.hookSound('shutter'), at: 0.1, volume: 1 })[0]; assert.ok(loud.every((v) => Math.abs(v) <= 0.9801));
+  M.useShutter(Buffer.from(new Int16Array([16384, -16384, 0, 8192]).buffer).toString('base64'));
+  assert.deepEqual(M.hookSound('shutter').map((x) => [...x]), [[0.5, 0], [-0.5, 0.25]]);                                  // the desktop's own one, as it is
+  assert.deepEqual(M.mix(new Float32Array(4), 0, null, { sides: M.hookSound('shutter'), at: 0, volume: 0.5 }).map((x) => [...x]), [[0.25, 0, 0, 0], [-0.25, 0.125, 0, 0]]);
+  const loud = M.mix(tone(1, 0.97), 1, null, { sides: M.hookSound('shutter'), at: 0.1, volume: 1 })[0]; assert.ok(loud.every((v) => Math.abs(v) <= 0.9801));
   const said = 'asa zala ki mi gavat gelo hoto tevha'.split(' ').map((text, k) => ({ text, from: 0.2 + k * 0.3, at: 5.2 + k * 0.3, group: 0 }));
   const phrases = H.introPhrases(said, 2.5, { '5.20': 'ek' });
   assert.deepEqual(phrases.map((p) => p.text), ['ek', 'mi gavat gelo', 'hoto tevha']); assert.equal(phrases[0].from, 0); assert.equal(phrases.at(-1).to, 2.5);

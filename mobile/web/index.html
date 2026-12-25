@@ -150,6 +150,7 @@
       </details>
       <p class="note" id="scriptNote" role="status"></p>
       <ul id="scriptList"></ul>
+      <details id="taughtBox" hidden><summary id="taughtTitle"></summary><ul id="taughtList"></ul></details>
       <button id="forget" class="quiet" hidden></button>
       <button id="packRemove" class="quiet" hidden>Remove the speech pack (1 GB)</button>
       <details id="subTools" hidden><summary>How the subtitles look</summary>
@@ -222,6 +223,7 @@
         <div class="choices" id="hookSound" role="radiogroup" aria-label="Sound of the hook">
           <button data-v="shutter">Camera shutter</button><button data-v="whoosh">Whoosh</button><button data-v="none">No sound</button>
         </div>
+        <div id="shutterBox"><p class="note">This shutter is an imitation. The real one from your desktop app comes with your words file.</p><button id="shutterOpen" class="wide">Load my words file</button></div>
         <label class="slide" id="hookVolumeRow"><span>Sound volume <b id="hookVolumeV"></b></span><input type="range" id="hookVolume" min="10" max="100" step="5"></label>
         <div id="introBox">
           <h2>Words</h2>

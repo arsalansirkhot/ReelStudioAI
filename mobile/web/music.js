@@ -55,7 +55,7 @@ function bed(sides, n, repeat) {
 
 /**
  * Voice, music and hook sound together. seconds: how long the whole video is, with the outro. music: {sides, level, repeat}
- * or null; hook: {pcm, at, volume} or null. Returns the left and right side; one and the same when there is no music.
+ * or null; hook: {sides, at, volume} or null. Returns the left and right side; one and the same when there is neither.
  */
 export function mix(voice, seconds, music, hook) {
   const n = Math.max(1, voice.length, Math.round(seconds * RATE)), full = new Float32Array(n);
@@ -83,16 +83,20 @@ export function mix(voice, seconds, music, hook) {
       });
     }
   }
-  if (hook) for (const x of out) { const at = Math.round(hook.at * RATE); for (let j = 0; j < hook.pcm.length && at + j < n; j++) x[at + j] += hook.pcm[j] * hook.volume; }
+  if (hook) {
+    if (out.length < 2) out = [out[0], out[0].slice()];
+    const at = Math.round(hook.at * RATE);
+    out.forEach((x, c) => { const pcm = hook.sides[c]; for (let j = 0; j < pcm.length && at + j < n; j++) x[at + j] += pcm[j] * hook.volume; });
+  }
   let top = 0;
   if (music || hook) for (const x of out) for (let j = 0; j < n; j++) { const v = Math.abs(x[j]); if (v > top) top = v; }
   if (top > 0.98) for (const x of out) for (let j = 0; j < n; j++) x[j] *= 0.98 / top;   // never distort: all of it a touch softer
   return out.length > 1 ? out : [out[0], out[0]];
 }
 
-// ---------------------------------------------------------------- the hook's sound, made here so no sound file is needed
+// ---------------------------------------------------------------- the hook's sound
 const noise = (seed) => () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 2 ** 31 - 1; };
-/** A camera shutter: two short clicks, the second a little lower. */
+/** A camera shutter: two short clicks, the second a little lower. Used until the person loads the desktop app's own one. */
 function shutter() {
   const x = new Float32Array(RATE * 0.26), r = noise(7);
   // [when, how loud, tone, how fast it dies away]: the mirror going up with its low knock, the shutter, the mirror coming down
@@ -100,6 +104,12 @@ function shutter() {
     for (let j = 0, from = Math.round(at * RATE); from + j < x.length; j++) { const t = j / RATE; x[from + j] += loud * Math.exp(-t / fall) * (0.65 * r() + 0.35 * Math.sin(2 * Math.PI * tone * t)); }
   }
   return x;
+}
+/** Takes the desktop app's own shutter: 48 kHz, 16 bit, left and right in turn, as base64. It is not part of this app. */
+export function useShutter(base64) {
+  const bytes = atob(base64), n = Math.floor(bytes.length / 4), at = (i) => ((bytes.charCodeAt(i) | bytes.charCodeAt(i + 1) << 8) << 16 >> 16) / 32768;
+  if (!n) throw new Error('the camera shutter in this file is empty');
+  made.shutter = [0, 2].map((side) => Float32Array.from({ length: n }, (_, j) => at(4 * j + side)));
 }
 /** Air rushing past: noise through a filter that opens and closes. */
 function whoosh() {
@@ -113,10 +123,12 @@ function whoosh() {
   return x;
 }
 const made = {};
+/** A sound for the hook, left and right. */
 export function hookSound(name) {
   if (made[name]) return made[name];
-  const x = { shutter, whoosh }[name]();
+  const x = name === 'shutter' ? shutter() : whoosh();
   let top = 0;
   for (const v of x) top = Math.max(top, Math.abs(v));
-  return (made[name] = x.map((v) => v / top * 0.9));
+  const even = x.map((v) => v / top * 0.9);
+  return (made[name] = [even, even]);
 }

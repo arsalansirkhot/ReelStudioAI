@@ -1,13 +1,13 @@
 import * as D from './dsp.js';
 import { drawBackdrop, filterAt, outputSize, place, ratioOf, turned, turning } from './frame.js';
-import { readDesktop } from './words.js';
+import { joinWords, lessons, readDesktop } from './words.js';
 import { FONTS, current, saidAt, drawText, punchPlan, shift, spoken, subtitlePlan, wordKey, wordsOf } from './text.js';
-import { alike, retype, skeleton } from './transcript.js';
+import { alike, retype, roman, skeleton } from './transcript.js';
 import { Picture } from './picture.js';
 import { Timeline } from './timeline.js';
 import { HOOK_FONTS, brightAt, drawHook, drawOutro, hookLength, hookSoundAt, introPhrases, typedPhrases } from './hook.js';
 import { steadied } from './steady.js';
-import { hookSound } from './music.js';
+import { hookSound, useShutter } from './music.js';
 import { forgetParts, keepPart, keepWork, keptPart, keptWork } from './keep.js';
 import { openVideo, openSong, readAudio, exportVideo, cutOut, drawPerson, cutOutPainter, measureShake, layOf, thumbnails, isHeavy, lightCopy, BufferTarget, StreamTarget } from './export.js';
 
@@ -15,6 +15,8 @@ const $ = (id) => document.getElementById(id);
 const phone = window.Phone;                                                // the Android side; absent in a browser
 const icon = (name) => `<svg class="i" aria-hidden="true"><use href="#i-${name}"/></svg>`;
 /** Kokni and Hindi can also be put into English. That needs a second, larger speech pack. */
+/** Which speech pack this needs: English speech, Kokni or Hindi as it is said, or put into English. */
+const packOf = () => (toEnglish() ? 'translate' : S.script.language);
 const toEnglish = () => S.script.language !== 'english' && S.script.into === 'english';
 const clockText = (t) => { const d = Math.round(t * 10); return `${Math.floor(d / 600)}:${(d % 600 / 10).toFixed(1).padStart(4, '0')}`; };
 
@@ -43,6 +45,10 @@ function toast(msg) { $('toast').textContent = msg; $('toast').hidden = false; c
 /** Small things kept between videos: the language, and spellings learned from corrections. */
 const remembered = (key) => { try { return JSON.parse(localStorage.getItem(key)); } catch { return null; } };
 const remember = (key, value) => { try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) { console.error(e); } };
+
+/** The desktop app's own shutter sound, when the person has loaded it. */
+const ownShutter = () => { const s = remembered('shutter'); if (s) try { useShutter(s); return true; } catch (e) { console.error(e); } return false; };
+let shutterIn = ownShutter();
 
 // ---------------------------------------------------------------- the edit
 // All cuts are kept in the original video's seconds, so any choice can be changed later without redoing others.
@@ -261,7 +267,7 @@ function mixWorker() {
 }
 function soundtrack() {
   const voice = D.cutAudio(sound()?.pcm || V.raw, keep), seconds = full(), music = S.music.id && song ? { level: S.music.level, repeat: S.music.repeat } : null;
-  const effect = (hook && S.hook.sound !== 'none' ? { pcm: hookSound(S.hook.sound), at: hookSoundAt(hook), volume: S.hook.volume / 100 } : null);
+  const effect = (hook && S.hook.sound !== 'none' ? { sides: hookSound(S.hook.sound), at: hookSoundAt(hook), volume: S.hook.volume / 100 } : null);
   return new Promise((ok, no) => { mixing.set(++mixId, { ok, no }); mixWorker().postMessage({ id: mixId, voice, seconds, music, hook: effect }, [voice.buffer]); });
 }
 
@@ -698,7 +704,7 @@ const minutes = (t) => `${Math.floor(Math.round(t) / 60)}:${String(Math.round(t)
 function drawEnds() {
   const h = S.hook, o = S.outro, m = S.music, heard = S.script.takes.length > 0;
   choose('hookStyle', h.style); choose('hookSpeed', h.speed); choose('hookSound', h.sound); choose('hookColor', h.color);
-  $('hookBox').hidden = h.style === 'none'; $('introBox').hidden = h.style !== 'intro'; $('hookVolumeRow').hidden = h.sound === 'none';
+  $('hookBox').hidden = h.style === 'none'; $('introBox').hidden = h.style !== 'intro'; $('hookVolumeRow').hidden = h.sound === 'none'; $('shutterBox').hidden = h.sound !== 'shutter' || shutterIn;
   for (const [id, v, label] of [['hookVolume', h.volume, `${h.volume}%`], ['hookSeconds', h.seconds, `${h.seconds.toFixed(1)} s`], ['hookLine', h.line, h.line < 35 ? 'high' : h.line > 62 ? 'low' : 'middle'], ['outroSeconds', o.seconds, `${o.seconds.toFixed(1)} s`]]) { $(id).value = v; $(`${id}V`).textContent = label; }
   $('hookOwnBox').hidden = heard; $('hookReset').hidden = !heard || !Object.keys(h.edits).length;
   if (document.activeElement !== $('hookOwn')) $('hookOwn').value = h.own;
@@ -774,22 +780,24 @@ function retime(take, from, to) {
 }
 
 function drawScript() {
-  const { text, language, lines, takes } = S.script, box = $('scriptText'), pack = !phone || phone.packReady(toEnglish());
+  const { text, language, lines, takes } = S.script, box = $('scriptText'), pack = !phone || phone.packReady(packOf());
   choose('language', language); choose('into', S.script.into);
   const name = { kokni: 'Kokni', hindi: 'Hindi', english: 'English' }[language], abroad = toEnglish();
   $('intoBox').hidden = language === 'english'; $('intoSame').textContent = name;
   $('intoNote').textContent = abroad ? `The app puts what you say into English. ${language === 'kokni' ? 'It knows Hindi better than Kokni, so please check every line.' : 'Check the lines, because it can get a sentence wrong.'}` : 'The words you say, in Roman letters.';
-  $('packTitle').textContent = abroad ? 'Set up English subtitles, once' : 'Set up transcribing, once';
-  $('packNote').textContent = abroad ? 'Putting Hindi and Kokni into English happens on your phone too, and needs its own speech pack: a 1.1 GB download that takes 1.8 GB on the phone. Use Wi-Fi.' : 'Transcribing happens on your phone and needs the speech pack: a 564 MB download that takes about 1 GB on the phone. Use Wi-Fi.';
-  $('packRemove').textContent = `Remove the ${abroad ? 'English pack (1.8 GB)' : 'speech pack (1 GB)'}`; $('scriptMatch').disabled = abroad;
+  const own = !abroad && language !== 'english';
+  $('packTitle').textContent = abroad ? 'Set up English subtitles, once' : `Set up transcribing in ${name}, once`;
+  $('packNote').textContent = abroad ? 'Putting Hindi and Kokni into English happens on your phone too, and needs its own speech pack: a 1.1 GB download that takes 1.8 GB on the phone. Use Wi-Fi.' : own ? `Transcribing happens on your phone, with an engine made for Indian languages. ${name} needs its own speech pack: a 659 MB download that takes the same on the phone. Use Wi-Fi.` : 'Transcribing happens on your phone and needs the speech pack: a 564 MB download that takes about 1 GB on the phone. Use Wi-Fi.';
+  $('packRemove').textContent = `Remove the ${abroad ? 'pack for putting it into English (1.8 GB)' : own ? `${name} pack (0.7 GB)` : 'speech pack (1 GB)'}`; $('scriptMatch').disabled = abroad;
   if (document.activeElement !== box) box.value = text;
   $('packBox').hidden = pack; $('transcribe').hidden = !pack; $('packRemove').hidden = !phone || !pack;
   $('transcribe').textContent = abroad ? 'Write subtitles in English' : `Transcribe in ${name}${S.script.heard ? ' again' : ''}`;
   $('scriptMatch').hidden = !text.trim();
   const mine = remembered('desktopWords')?.[language];
   $('wordsBox').hidden = language === 'english' || abroad;
-  $('wordsNote').textContent = mine ? `${Object.keys(mine.usual).length} words and ${Object.keys(mine.fixes).length} corrections from ${mine.reels} ${mine.reels === 1 ? 'reel' : 'reels'} are in use for ${name}. Transcribe again to use them.` : `The desktop app has learnt how you spell ${name}. Copy the file my_spellings.json from its folder to this phone and choose it here.`;
-  $('wordsOpen').textContent = mine ? 'Update them from the desktop app' : 'Add the words from the desktop app';
+  $('wordsNote').textContent = mine?.taught ? `The app knows ${Object.keys(mine.usual).length} of your ${name} words and ${Object.keys(mine.fixes).length} corrections, from ${mine.reels} of your reels.` : mine ? `${Object.keys(mine.usual).length} words and ${Object.keys(mine.fixes).length} corrections from ${mine.reels} ${mine.reels === 1 ? 'reel' : 'reels'} are in use for ${name}. Transcribe again to use them.` : `The desktop app has learnt how you spell ${name}. Choose the file with your words here once.`;
+  $('wordsOpen').textContent = mine ? 'Choose a newer file' : 'Add my words';
+  drawTaught(abroad ? '' : language);
   const learned = Object.keys(spellings()).length;
   $('forget').hidden = !learned; $('forget').textContent = `Forget ${learned} learned ${learned === 1 ? 'spelling' : 'spellings'}`;
   if (S.script.heard) return drawHeard();
@@ -817,16 +825,39 @@ const written = () => (S.script.made === 'english' ? 'english' : S.script.langua
 const spellings = () => remembered('spellings')?.[written()] || {};
 /** A corrected word is spelled that way from now on. Only spellings count, not a different word put in its place. */
 function learn(pairs) {
-  const all = remembered('spellings') || {}, mine = (all[written()] ??= {});
+  const all = remembered('spellings') || {}, mine = (all[written()] ??= {}), taught = [];
   const bare = (w) => w.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
   for (const [from, to] of pairs.map((p) => p.map(bare))) {
     const key = from.toLowerCase();
     if (key.length < 4 || !to || key === to.toLowerCase() || alike(skeleton(from), skeleton(to)) < 0.5) continue;
     for (const k of Object.keys(mine)) if (mine[k].toLowerCase() === key) mine[k] = to;
-    mine[key] = to;
+    mine[key] = to; taught.push([from, to]);
     for (const k of Object.keys(mine)) if (k === mine[k].toLowerCase()) delete mine[k];   // changed back
   }
   remember('spellings', all);
+  return taught;
+}
+/** The words from the desktop app together with what was corrected here, which counts more. */
+function myWords(language) {
+  const base = remembered('desktopWords')?.[language];
+  return { usual: base?.usual || {}, fixes: { ...base?.fixes, ...remembered('taught')?.[language] } };
+}
+/** Kokni and Hindi: remembers what the engine wrote for each corrected word, so it comes out right the next time it is heard. */
+function teach(raws, text) {
+  if (!text) return [];
+  const all = remembered('taught') || {}, fresh = lessons(raws, text, myWords(written()));
+  all[written()] = { ...all[written()], ...fresh };
+  remember('taught', all);
+  return Object.entries(fresh).map(([from, to]) => [from.split(' ').map(roman).join(' '), to]);
+}
+/** The list of what was learnt here, each with a button to forget it. */
+function drawTaught(language) {
+  const mine = remembered('taught')?.[language] || {}, list = Object.entries(mine).reverse();
+  $('taughtBox').hidden = !list.length;
+  $('taughtTitle').textContent = `Learnt from your corrections (${list.length})`;
+  $('taughtList').replaceChildren(...list.map(([from, to]) => row(to, `when it hears ${from.split(' ').map(roman).join(' ')}`, ['Forget', '', () => {
+    const all = remembered('taught'); delete all[language][from]; remember('taught', all); draw();
+  }])));
 }
 
 let editing = null;                                                        // the line that is being corrected
@@ -863,7 +894,8 @@ function correct(line, value) {
   if (now === S.script.lines[line]) return draw();
   const take = S.script.takes.find((t) => t.line === line), old = wordsOf(S.script.lines[line]);
   const { words, changed } = now ? retype(take.words.map(([k, from, to]) => ({ text: old[k], from, to })), now) : { words: [], changed: [] };
-  learn(changed);
+  const raws = S.script.notes[line]?.raws, taught = written() !== 'english' && raws ? teach(raws, now) : learn(changed);
+  if (taught.length) toast(`Learnt for next time: ${taught.map(([from, to]) => `${from} → ${to}`).slice(0, 4).join(', ')}${taught.length > 4 ? ` and ${taught.length - 4} more` : ''}.`);
   change((s) => {
     const mine = s.script.takes.findIndex((t) => t.line === line), before = (key) => key.startsWith(`#${line}|`);
     const moved = new Map(words.map((w, k) => [wordKey(s.script, line, w.was), wordKey(s.script, line, k)]));
@@ -877,17 +909,12 @@ function correct(line, value) {
 // The speech engine is on the Android side: one piece goes in, onHeard brings its text back.
 const listening = new Map();
 let piece = 0;
-window.onHeard = ({ id, text, lang, error }) => { const w = listening.get(id); listening.delete(id); error ? w?.no(new Error(error)) : w?.ok({ text, lang }); };
-const listen = (data, languages, abroad) => new Promise((ok, no) => {
+window.onHeard = ({ id, text, lang, tokens, times, error }) => { const w = listening.get(id); listening.delete(id); error ? w?.no(new Error(error)) : w?.ok({ text, lang, tokens, times }); };
+const listen = (data, pack) => new Promise((ok, no) => {
   listening.set(++piece, { ok, no });
   const id = piece;
-  b64(new Uint8Array(data.buffer)).then((s) => phone.hear(id, s, languages, abroad), no);
+  b64(new Uint8Array(data.buffer)).then((s) => phone.hear(id, s, pack), no);
 });
-// People who speak Hindi say whole sentences in English too, so each piece may be either. The engine does not know Kokni;
-// its Hindi is much better than its Marathi, and comes closer. It must not choose English there: it takes real Kokni for
-// English and makes up an English text.
-const MAYBE = { kokni: 'hi', hindi: 'hi,en', english: 'en' };
-
 async function transcribe() {
   $('scriptText').blur();
   if (!phone?.hear) return toast('Transcribing works in the Android app.');
@@ -900,12 +927,12 @@ async function transcribe() {
     const pcm = D.cutAudio(sound().pcm, edit), { parts } = await run('cutUp', { pcm, most: abroad ? 12 : 20 }), heard = [];
     for (const { from, to, data } of parts) {
       busy(`${abroad ? 'Putting what you say into English' : 'Writing down what you say'}… ${clockText(from)} of ${clockText(D.totalOf(edit))}`, stop); tick(from / D.totalOf(edit));
-      heard.push({ from, to, ...await listen(data, MAYBE[language], abroad) });
+      heard.push({ from, to, ...await listen(data, packOf()) });
       if (stopped || V !== mine) return;
     }
     busy('Placing every word…');
     const pauses = edit.slice(1).map(([from], k) => ({ at: D.srcToOut(from, edit), length: from - edit[k][1] }));
-    const { lines } = await run('transcript', { pcm, heard, script: text, language, abroad, desktop: abroad ? null : remembered('desktopWords')?.[language], fixes: remembered('spellings')?.[abroad ? 'english' : language] || {}, pauses }, tick);
+    const { lines } = await run('transcript', { pcm, heard, script: text, language, abroad, desktop: abroad || language === 'english' ? null : myWords(language), fixes: remembered('spellings')?.[abroad ? 'english' : language] || {}, pauses }, tick);
     // From the edited sound back to the original video, inside the part where the word begins.
     const place = (w) => {
       const mid = D.outToSrc((w.from + w.to) / 2, edit), [a, b] = edit.find(([x, y]) => mid >= x && mid < y) || edit[edit.length - 1];
@@ -916,12 +943,11 @@ async function transcribe() {
     change((s) => {
       s.chosen = []; s.punchPlaces = {}; s.times = {}; s.subs = true;
       s.script = {
-        text, language, into, made: abroad ? 'english' : language, heard: true, lines: lines.map((l) => l.words.map((w) => w.text).join(' ')), notes: lines.map(({ script, swapped }) => ({ script, swapped })),
+        text, language, into, made: abroad ? 'english' : language, heard: true, lines: lines.map((l) => l.words.map((w) => w.text).join(' ')), notes: lines.map(({ script, swapped, raws }) => ({ script, swapped, raws })),
         takes: lines.map((l, line) => { const words = l.words.map((w, k) => [k, ...place(w)]); return { line, from: words[0][1], to: words[words.length - 1][2], part: 1, score: 0, words }; }),
       };
     });
     $('setup').open = false; $('panels').scrollTop = 0;
-    if (language === 'hindi' && !abroad && heard.every((h) => h.lang === 'en')) toast('This video sounds like English. Choose English and transcribe again if so.');
   } catch (e) { console.error(e); toast(`The video could not be transcribed: ${e.message}`); }
   finally { phone.hearDone(); busy(); phone.awake(false); }
 }
@@ -1314,9 +1340,9 @@ $('musicFind').oninput = drawSongs;
 $('musicFolder').onclick = () => { if (!phone?.musicPick) return toast('Choosing a folder works in the Android app.'); const e = phone.musicPick(); if (e) toast(`The folder could not be chosen: ${e}`); };
 $('goSubs').onclick = () => openTab('subs');
 $('transcribe').onclick = transcribe;
-$('packGet').onclick = () => { const e = phone.packGet(toEnglish()); toast(e ? `The download could not be opened: ${e}` : 'When the download has finished, come back and press Choose the file.'); };
-$('packOpen').onclick = () => { const e = phone.packOpen(toEnglish()); if (e) toast(`The file could not be chosen: ${e}`); };
-$('packRemove').onclick = () => phone.packRemove(toEnglish());
+$('packGet').onclick = () => { const e = phone.packGet(packOf()); toast(e ? `The download could not be opened: ${e}` : 'When the download has finished, come back and press Choose the file.'); };
+$('packOpen').onclick = () => { const e = phone.packOpen(packOf()); if (e) toast(`The file could not be chosen: ${e}`); };
+$('packRemove').onclick = () => phone.packRemove(packOf());
 $('forget').onclick = () => { const all = remembered('spellings') || {}; delete all[written()]; remember('spellings', all); draw(); };
 $('next').onclick = () => openTab(STEPS[STEPS.findIndex(([name]) => name === tool) + 1][0]);
 // Correcting a line needs the room of the video too, like typing the script.
@@ -1357,14 +1383,16 @@ $('textFile').onchange = async () => {
   const text = await readText(f);
   change((s) => { s.script.text = text; });
 };
-$('wordsOpen').onclick = () => $('wordsFile').click();
+$('wordsOpen').onclick = $('shutterOpen').onclick = () => $('wordsFile').click();
 $('wordsFile').onchange = async () => {
   const f = $('wordsFile').files[0]; $('wordsFile').value = '';
   if (!f) return;
   try {
     if (f.size > 20e6) throw new Error('it is too large');
-    localStorage.setItem('desktopWords', JSON.stringify(readDesktop(await readText(f))));
-    draw(); toast('The words are on your phone now. Transcribe again to use them.');
+    const read = await readText(f), sound = JSON.parse(read).sounds?.shutter;
+    localStorage.setItem('desktopWords', JSON.stringify(joinWords(remembered('desktopWords'), readDesktop(read))));
+    if (typeof sound === 'string') { useShutter(sound); localStorage.setItem('shutter', JSON.stringify(sound)); shutterIn = true; }
+    refresh(); toast(`Your words ${sound ? 'and the camera shutter of the desktop app are' : 'are'} in the app now. Transcribe again to use the words.`);
   } catch (e) { console.error(e); toast(`The words could not be read: ${e instanceof SyntaxError ? 'this is not the my_spellings.json of the desktop app' : e.message}.`); }
 };
 $('scriptMatch').onclick = matchScript;
