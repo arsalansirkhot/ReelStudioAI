@@ -9,7 +9,7 @@ import { HOOK_FONTS, brightAt, drawHook, drawOutro, hookLength, hookSoundAt, int
 import { steadied } from './steady.js';
 import { hookSound } from './music.js';
 import { forgetParts, keepPart, keepWork, keptPart, keptWork } from './keep.js';
-import { openVideo, openSong, readAudio, exportVideo, cutOut, drawPerson, cutOutPainter, measureShake, layOf, thumbnails, BufferTarget, StreamTarget } from './export.js';
+import { openVideo, openSong, readAudio, exportVideo, cutOut, drawPerson, cutOutPainter, measureShake, layOf, thumbnails, isHeavy, lightCopy, BufferTarget, StreamTarget } from './export.js';
 
 const $ = (id) => document.getElementById(id);
 const phone = window.Phone;                                                // the Android side; absent in a browser
@@ -145,7 +145,7 @@ function refresh() {
 // The edited sound is the clock; the picture follows it over the cuts (see picture.js).
 const picture = new Picture([$('video'), $('video2')], () => { drawSteady(); drawBack(); showOver(); });
 const P = {
-  pos: 0, playing: false, only: null, back: 0, node: null, ctx: null, until: null, original: false, backAt: 0,
+  pos: 0, playing: false, only: null, back: 0, node: null, ctx: null, until: null, original: false, backAt: 0, lineAt: 0,
   get parts() { return this.only || keep; },
   /** Length of what plays. */
   get length() { return this.only ? D.totalOf(this.only) : full(); },
@@ -205,6 +205,7 @@ const P = {
   stop() {
     clearTimeout(this.again); this.again = 0; this.turn = null;
     cancelAnimationFrame(this.raf);
+    setTimeout(useLight);
     this.node?.stop(); this.node = null;
     if (this.only && this.playing) { this.only = null; this.buf = null; this.pos = this.back; if (sel) line.center((sel[0] + sel[1]) / 2); }
     picture.stop();
@@ -227,8 +228,12 @@ const P = {
     pic.style.transformOrigin = `50% ${S.focus}%`;
     pic.style.transform = z === 1 ? '' : `scale(${z})`;
     const t = performance.now();
+    // A phone screen can refresh 120 times a second. The picture needs that; the timeline does not.
+    const calm = !this.playing || t - this.lineAt > 30;
     if (t - this.backAt > 100) { this.backAt = t; drawBack(); }              // the blurred edges can change more slowly
     showText(); showOver();
+    if (!calm) return;
+    this.lineAt = t;
     $('now').textContent = clockText(this.pos);
     if (src === undefined && (this.playing || !sel)) here();
     line.draw();
@@ -403,7 +408,7 @@ function showOver() {
   if (!V) return;
   const c = $('over'), w = c.width, h = c.height, opening = !P.only && !P.ended && hook && P.pos < hookLength(hook), pic = $('pic');
   const filter = P.ended ? '' : filterAt(S.mono, P.src(), opening ? brightAt(hook, P.pos) : 1);
-  if (pic.style.filter !== filter) pic.style.filter = filter;
+  if (pic.style.filter !== filter) { pic.style.filter = filter; $('frame').classList.toggle('grey', !!filter); }
   if (!opening && !P.ended && !overlaid) return;
   const g = c.getContext('2d');
   g.clearRect(0, 0, w, h);
@@ -1006,7 +1011,7 @@ async function load(file, work) {
     if (peak < 0.001) throw new Error('The sound in this video is silent, so there are no pauses to find.');
     if (work && work.of !== signature(file)) work = null;
     keepNow(); if (!work) forgetParts();
-    if (V) { URL.revokeObjectURL(V.url); V.input.dispose(); }
+    if (V) { for (const u of [V.url, V.lightUrl]) if (u) URL.revokeObjectURL(u); V.input.dispose(); }
     V = { ...src, file, raw, db, peaks, lufs, peak, cleaned: {}, repeats: [], thumbs: [], url: URL.createObjectURL(file) };
     V.lay = layOf(V, V.url);
     S = defaults(); song = null; songStop(); overlaid = 'old'; history = []; undone = []; seen.clear(); pick = null; whole = [[0, V.duration]]; line.pps = 62; line.at = 0;
@@ -1021,6 +1026,7 @@ async function load(file, work) {
     V.ready = true; keepNow();
     busy();
     drawThumbs(V);
+    makeLight(V, work);
     await lookForRepeats();
   } catch (e) {
     console.error(e);
@@ -1035,6 +1041,29 @@ async function drawThumbs(mine) {
   const ready = async () => { while (V === mine && (P.playing || !$('busy').hidden)) await pause(300); return V === mine; };
   try { await thumbnails(mine, (t) => { mine.thumbs.push(t); if (!P.playing && V === mine) line.draw(); }, ready); }
   catch (e) { console.error(e); }                                          // the timeline works without them
+}
+
+/** Makes the light copy for the preview while the person is already working. It waits while the video plays or is saved. */
+async function makeLight(mine, work) {
+  const note = $('lightNote'), pause = (ms) => new Promise((ok) => setTimeout(ok, ms));
+  if (!isHeavy(mine)) return;
+  const ready = async () => { while (V === mine && (P.playing || saving)) await pause(200); return V === mine; };
+  try {
+    let copy = work && await keptPart('light', signature(mine.file));
+    if (!copy) {
+      copy = await lightCopy(mine, (p) => { if (V === mine) { note.hidden = false; note.textContent = `Making playback smooth… ${Math.round(p * 100)}%`; } }, ready);
+      if (copy) keepPart('light', signature(mine.file), copy);
+    }
+    if (copy && V === mine) { mine.lightUrl = URL.createObjectURL(copy); useLight(); }
+  } catch (e) { console.error(e); }                                        // the preview then keeps using the video itself
+  if (V === mine) note.hidden = true;
+}
+/** Shows the light copy from the next standstill on. */
+function useLight() {
+  if (!V?.lightUrl || V.light || P.playing) return;
+  V.light = true;
+  picture.open(V.lightUrl);
+  P.show(true);
 }
 
 async function lookForRepeats() {
@@ -1070,9 +1099,10 @@ const b64 = (bytes) => new Promise((ok, no) => {
   r.readAsDataURL(new Blob([bytes]));
 });
 
+let saving = false;
 async function save() {
   if (!keep.length) return toast('Everything is cut. Lower a setting or press Undo.');
-  P.stop(); $('done').hidden = true;
+  P.stop(); $('done').hidden = true; saving = true;
   const stop = new AbortController(), name = `MobileReelStudio_${new Date().toISOString().slice(0, 19).replace(/[-:]/g, '').replace('T', '_')}.mp4`;
   busy('Saving your video… 0%', () => stop.abort());
   phone?.awake(true);
@@ -1113,7 +1143,7 @@ async function save() {
   } catch (e) {
     phone?.discard();
     if (e.name !== 'AbortError') { console.error(e); toast(`The video could not be saved: ${e.message}`); }
-  } finally { busy(); phone?.awake(false); }
+  } finally { saving = false; busy(); phone?.awake(false); }
 }
 
 // ---------------------------------------------------------------- controls

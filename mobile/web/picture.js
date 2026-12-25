@@ -1,7 +1,9 @@
 // Shows the picture for the preview. The edited sound is the clock and the picture has to follow it.
 // Jumping inside a video can take a phone a second or more, so a second copy of the video waits at the start of
 // the next part and the two swap at each cut. A copy is never told to jump again while it is still jumping: that
-// is what froze the picture while the sound went on.
+// is what froze the picture while the sound went on. The waiting copy starts to play a moment before the cut, unseen,
+// because a player needs time to get going; otherwise the picture would hang for a moment after every cut.
+const LEAD = 0.3, START = 0.07;                                            // seconds: how early it begins, and how long starting takes
 export class Picture {
   /** videos: two <video> elements on top of each other. */
   constructor(videos, onFrame) {
@@ -67,13 +69,18 @@ export class Picture {
     if (v.paused) v.play().catch(() => {});
     if (Math.abs(late) > 2) { this.part = -1; return true; }
     this.pace(v, late);
-    if (!this.single && i + 1 < parts.length && this.back.cue !== i + 1 && !this.back.seeking) this.cue(i + 1, parts[i + 1][0]);
+    const next = parts[i + 1], w = this.back;
+    if (!this.single && next && !w.seeking) {
+      const from = Math.max(0, next[0] - LEAD);
+      if (w.cue !== i + 1) this.cue(i + 1, from);
+      else if (w.paused && w.readyState >= 3 && parts[i][1] - want <= next[0] - w.currentTime + START && w.currentTime < next[0]) { w.playbackRate = 1; w.play().catch(() => {}); }
+    }
     return false;
   }
 
   /** Small differences are caught up by playing a little faster or slower, never by jumping. */
   pace(v, late) {
-    const rate = late > 0.35 ? 2 : late > 0.09 ? 1.25 : late < -0.35 ? 0.5 : late < -0.09 ? 0.8 : Math.abs(late) < 0.03 ? 1 : v.playbackRate;
+    const rate = late > 0.35 ? 2 : late > 0.06 ? 1.12 : late < -0.35 ? 0.5 : late < -0.06 ? 0.88 : Math.abs(late) < 0.02 ? 1 : v.playbackRate;
     if (v.playbackRate !== rate) v.playbackRate = rate;
   }
 

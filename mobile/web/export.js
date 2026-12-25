@@ -125,6 +125,38 @@ export async function layOf(src, url) {
   return said;
 }
 
+/** Does the preview need a lighter copy? Two players on a 4K or 60-picture recording are more than a phone shows smoothly. */
+export const isHeavy = (src) => Math.max(src.width, src.height) > 1300 || src.fps > 30;
+/**
+ * A small copy of the picture for the preview only, with every frame at the same moment as in the original. Jumping to
+ * a cut is quick in it, because a full picture comes twice a second. ready() waits as long as other work goes first and
+ * says whether to go on. Returns null when stopped.
+ */
+export async function lightCopy(src, onProgress, ready) {
+  const lay = await src.lay, k = Math.min(1, 720 / Math.min(src.width, src.height)), even = (v) => Math.round(v * k / 2) * 2, w = even(src.width), h = even(src.height);
+  const canvas = new OffscreenCanvas(w, h), g = canvas.getContext('2d', { alpha: false }), bitrate = 5e6, target = new MB.BufferTarget();
+  g.imageSmoothingQuality = 'high';
+  if (!(await MB.canEncodeVideo('avc', { width: w, height: h, bitrate }))) return null;
+  const output = new MB.Output({ format: new MB.Mp4OutputFormat({ fastStart: 'in-memory' }), target }), pic = new MB.CanvasSource(canvas, { codec: 'avc', bitrate, keyFrameInterval: 0.5 });
+  output.addVideoTrack(pic);
+  await output.start();
+  const gap = src.fps > 30 ? 0.75 * 2 / src.fps : 0;                       // of 50 or 60 pictures a second every other one is enough
+  let last = -1, n = 0;
+  try {
+    for await (const frame of new MB.VideoSampleSink(src.video).samples()) {
+      const t = frame.timestamp;
+      if (t < 0 || (last >= 0 && t - last < gap)) { frame.close(); continue; }
+      painter(frame, lay)(g, 0, 0, w, h);
+      frame.close();
+      await pic.add(t, gap ? 2 / src.fps : 1 / src.fps);
+      last = t;
+      if (++n % 10 === 0) { onProgress(t / src.duration); if (!(await ready())) { await output.cancel(); return null; } }
+    }
+    await output.finalize();
+    return new Blob([target.buffer], { type: 'video/mp4' });
+  } catch (e) { await output.cancel().catch(() => {}); throw e; }
+}
+
 /**
  * Cuts the person out of these moments of the original video. ask(picture) gives the cut-out of one picture. Returns
  * [{t, c}]: small see-through pictures of where the person is, as the video is shown after turning.
