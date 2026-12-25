@@ -42,6 +42,19 @@ console.log('ok');
   const p = T.punchPlan(script, kept, [key(0), key(1), key(2), key(5)], { [key(5)]: { x: 0.2, y: 0.2 } }, { x: 0.5, y: 0.33 });
   assert.deepEqual(p.map((q) => q.text), ["HORSE'S LEGS SANK", 'SAND']);
   assert.deepEqual(p.map((q) => q.at.x), [0.5, 0.2]);
+  // Moved and stretched by hand on the timeline
+  const total = 2.9, one = subs[1], hold = (changed) => Object.fromEntries(Object.entries(changed).map(([id, [a, b]]) => [id, [D.outToSrc(a, kept), D.outToSrc(b - 1e-3, kept) + 1e-3]]));
+  const again = (times) => T.subtitlePlan(script, kept, { count: 3, plain: true, times });
+  const early = again(hold(T.shift(subs, one.id, 'from', -0.5, total)));             // the one before makes room
+  near(early[1].from, 1.3); near(early[0].to, 1.3); near(early[1].to, one.to);
+  const far = again(hold(T.shift(subs, one.id, 'move', -9, total)));                 // but never disappears
+  near(far[0].to - far[0].from, 0.2); near(far[1].to - far[1].from, one.to - one.from);
+  const long = again(hold(T.shift(subs, subs[0].id, 'to', 9, total)));
+  assert.equal(long.length, 2); near(long[1].to - long[1].from, 0.2);
+  const less = again(hold(T.shift(subs, one.id, 'to', -9, total)));
+  near(less[1].to - less[1].from, 0.2); near(less[0].to, subs[0].to);
+  const cutLater = T.subtitlePlan(script, [[0.9, 1.6], [1.7, 2.6], [2.9, 4.1]], { count: 3, plain: true, times: hold(T.shift(subs, one.id, 'from', -0.5, total)) });
+  near(cutLater.at(-1).from, 1.2);                                                   // later cuts do not shift it against the picture
 }
 console.log('text ok');
 {

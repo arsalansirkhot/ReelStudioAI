@@ -3,12 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#16211f">
+<meta name="theme-color" content="#0b0b0c">
 <title>MobileReelStudio</title>
 <link rel="stylesheet" href="style.css">
 <script type="importmap">{"imports": {"mediabunny": "./vendor/mediabunny.min.mjs"}}</script>
 </head>
 <body>
+<svg hidden><defs><symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol><symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 7L4 12l5 5"/><path d="M4 12h10a6 6 0 0 1 0 12" transform="translate(0 -3)"/></symbol><symbol id="i-redo" viewBox="0 0 24 24"><path d="M15 7l5 5-5 5"/><path d="M20 12H10a6 6 0 0 0 0 12" transform="translate(0 -3)"/></symbol><symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5l11 7-11 7z" fill="currentColor"/></symbol><symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" stroke-width="3.4"/></symbol><symbol id="i-full" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></symbol><symbol id="i-audio" viewBox="0 0 24 24"><path d="M12 4a3 3 0 0 1 3 3v5a3 3 0 0 1-6 0V7a3 3 0 0 1 3-3z"/><path d="M6 11v1a6 6 0 0 0 12 0v-1M12 18v3"/></symbol><symbol id="i-pauses" viewBox="0 0 24 24"><path d="M3 12h3M18 12h3M9 7v10M15 7v10"/></symbol><symbol id="i-repeats" viewBox="0 0 24 24"><path d="M4 11a7 7 0 0 1 12-4l3 3M20 13a7 7 0 0 1-12 4l-3-3"/><path d="M19 5v5h-5M5 19v-5h5"/></symbol><symbol id="i-subs" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M7 14h5M15 14h2M7 10.500h2M12 10.500h5"/></symbol><symbol id="i-punch" viewBox="0 0 24 24"><path d="M5 6V4h14v2M12 4v16M9 20h6"/></symbol><symbol id="i-zoom" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.500-4.500M11 8.500v5M8.500 11h5"/></symbol><symbol id="i-shape" viewBox="0 0 24 24"><rect x="7" y="3" width="10" height="18" rx="2"/></symbol><symbol id="i-rotate" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-3-6.200"/><path d="M20 3v4h-4"/></symbol><symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.500l4.500 4.500L19 7.500"/></symbol><symbol id="i-cut" viewBox="0 0 24 24"><circle cx="6" cy="7" r="2.500"/><circle cx="6" cy="17" r="2.500"/><path d="M8.200 8.500L20 17M8.200 15.500L20 7"/></symbol><symbol id="i-ear" viewBox="0 0 24 24"><path d="M4 10v4h4l5 4V6L8 10z"/><path d="M16.500 9a4 4 0 0 1 0 6"/></symbol><symbol id="i-prev" viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></symbol><symbol id="i-next" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol><symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></symbol><symbol id="i-edit" viewBox="0 0 24 24"><path d="M5 19l1-4L16 5l3 3L9 18z"/></symbol><symbol id="i-trash" viewBox="0 0 24 24"><path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/></symbol></defs></svg>
 <section id="start">
   <h1>MobileReelStudio</h1>
   <p>Clean the sound, cut pauses and repeats, then add subtitles and punch words. Your video stays on this phone.</p>
@@ -18,14 +19,35 @@
 
 <main id="editor" hidden>
   <header>
-    <button id="close" class="quiet">New video</button>
-    <span id="length"></span>
-    <button id="undo" class="quiet" disabled>Undo</button>
+    <button id="close" class="round" aria-label="Choose another video"><svg class="i" aria-hidden="true"><use href="#i-close"/></svg></button>
+    <span id="length" role="status"></span>
+    <button id="save" class="pill">Save</button>
   </header>
   <div id="stage"><div id="frame"><div id="pic"><canvas id="back" hidden></canvas><video id="video" playsinline muted preload="auto" style="z-index: 1"></video><video id="video2" playsinline muted preload="auto"></video></div><canvas id="text" aria-label="Subtitles and punch words. Drag to move them."></canvas></div></div>
-  <canvas id="wave" aria-label="Sound of the whole video. Tap to move."></canvas>
-  <div id="clock"><div><button id="shape">Shape</button><button id="rotate">Rotate</button></div><span id="now">0:00.0</span><button id="play">Play</button></div>
+  <div id="turns"><button id="shape" class="round" aria-label="Shape of the video"><svg class="i" aria-hidden="true"><use href="#i-shape"/></svg></button><button id="rotate" class="round" aria-label="Rotate"><svg class="i" aria-hidden="true"><use href="#i-rotate"/></svg></button></div>
+  <div id="clock">
+    <div id="steps"><button id="undo" class="round" aria-label="Undo" disabled><svg class="i" aria-hidden="true"><use href="#i-undo"/></svg></button><button id="redo" class="round" aria-label="Redo" disabled><svg class="i" aria-hidden="true"><use href="#i-redo"/></svg></button></div>
+    <button id="play" class="round" aria-label="Play"><svg class="i" aria-hidden="true"><use href="#i-play"/></svg></button>
+    <div id="time"><span id="now">0:00.0</span><button id="full" class="round" aria-label="Full screen"><svg class="i" aria-hidden="true"><use href="#i-full"/></svg></button></div>
+  </div>
+  <canvas id="line" aria-label="Timeline. Slide to move through the video, two fingers to stretch it."></canvas>
 
+  <div id="bottom">
+  <nav id="tools">
+    <button data-tab="noise"><svg class="i" aria-hidden="true"><use href="#i-audio"/></svg>Audio</button>
+    <button data-tab="pauses"><svg class="i" aria-hidden="true"><use href="#i-pauses"/></svg>Pauses</button>
+    <button data-tab="repeats"><svg class="i" aria-hidden="true"><use href="#i-repeats"/></svg>Repeats</button>
+    <button data-tab="subs"><svg class="i" aria-hidden="true"><use href="#i-subs"/></svg>Subtitles</button>
+    <button data-tab="punch"><svg class="i" aria-hidden="true"><use href="#i-punch"/></svg>Punch</button>
+    <button data-tab="zoom"><svg class="i" aria-hidden="true"><use href="#i-zoom"/></svg>Zoom</button>
+  </nav>
+  <div id="pickBar" hidden>
+    <div>
+      <button id="pickPlay"><svg class="i" aria-hidden="true"><use href="#i-ear"/></svg>Hear it</button><button id="pickEdit"><svg class="i" aria-hidden="true"><use href="#i-edit"/></svg>Edit words</button><button id="pickOff"><svg class="i" aria-hidden="true"><use href="#i-trash"/></svg>Remove</button><button id="pickUsual"><svg class="i" aria-hidden="true"><use href="#i-clock"/></svg>Usual time</button><button id="pickDone"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg>Done</button>
+    </div>
+  </div>
+  <div id="sheet" hidden>
+  <div id="sheetTop"><h2 id="sheetTitle"></h2><button id="next" class="quiet"></button><button id="sheetDone" class="round" aria-label="Done"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg></button></div>
   <div id="panels">
     <section data-tab="noise">
       <label class="switch"><span>Clean background noise</span><input type="checkbox" id="cleanOn"></label>
@@ -36,7 +58,6 @@
       <button id="compare" class="wide" disabled>Listen to the original sound</button>
     </section>
     <section data-tab="shape" hidden>
-      <h2>Shape of the video</h2>
       <div class="choices" id="ratio" role="radiogroup" aria-label="Shape of the video">
         <button data-v="original">Original</button><button data-v="9:16">9:16</button><button data-v="4:5">4:5</button><button data-v="1:1">1:1</button><button data-v="16:9">16:9</button>
       </div>
@@ -58,24 +79,30 @@
       <p class="note" id="pauseNote"></p>
     </section>
     <section data-tab="repeats" hidden>
-      <div class="choices" id="sens" role="radiogroup" aria-label="How many repeats to look for">
-        <button data-v="0.6">Only sure</button><button data-v="0.7">Normal</button><button data-v="0.78">Find more</button>
+      <div id="oneRepeat">
+        <div id="pager"><button id="repPrev" class="round" aria-label="Repeat before"><svg class="i" aria-hidden="true"><use href="#i-prev"/></svg></button><p id="repText"></p><button id="repNext" class="round" aria-label="Next repeat"><svg class="i" aria-hidden="true"><use href="#i-next"/></svg></button></div>
+        <div class="pair"><button id="repHear"><svg class="i" aria-hidden="true"><use href="#i-ear"/></svg>Hear both</button><button id="repWithout">Hear without it</button></div>
+        <div class="pair" id="repChoose"><button id="repKeep">Keep both</button><button id="repCut" class="red"><svg class="i" aria-hidden="true"><use href="#i-cut"/></svg>Cut this take</button></div>
+        <button id="repBack" class="wide" hidden>Put it back</button>
       </div>
       <p class="note" id="repeatNote" role="status"></p>
-      <ul id="repeatList"></ul>
-      <button id="cutAll" class="wide" hidden>Cut all of these</button>
-      <h2>Cut a part yourself</h2>
-      <label class="slide"><span>Stretch the sound strip <b id="stretchV"></b></span><input type="range" id="stretch" min="0" max="100" step="1"></label>
-      <p class="note">You can also stretch it with two fingers. Slide it with one finger to look around.</p>
-      <button id="select" class="wide">Select a part</button>
+      <button id="cutAll" class="wide" hidden>Cut all repeats</button>
+      <button id="select" class="wide">Cut a part yourself</button>
       <div id="selecting" hidden>
         <p class="note" id="selNote"></p>
-        <div class="pair"><button id="selHear">Hear it</button><button id="selWithout">Hear without it</button></div>
-        <div class="pair"><button id="selCancel">Cancel</button><button id="selCut" class="go">Cut it</button></div>
+        <div class="pair"><button id="selHear"><svg class="i" aria-hidden="true"><use href="#i-ear"/></svg>Hear it</button><button id="selWithout">Hear without it</button></div>
+        <div class="pair"><button id="selCancel">Cancel</button><button id="selCut" class="red"><svg class="i" aria-hidden="true"><use href="#i-cut"/></svg>Cut it</button></div>
       </div>
+      <label class="slide"><span>Stretch the timeline</span><input type="range" id="stretch" min="0" max="100" step="1"></label>
       <ul id="manualList"></ul>
+      <details><summary>Find more or fewer repeats</summary>
+        <div class="choices" id="sens" role="radiogroup" aria-label="How many repeats to look for">
+          <button data-v="0.6">Only sure</button><button data-v="0.7">Normal</button><button data-v="0.78">Find more</button>
+        </div>
+      </details>
     </section>
     <section data-tab="subs" hidden>
+      <details id="setup" open><summary>Language and script</summary>
       <h2>Language you speak in this video</h2>
       <div class="choices" id="language" role="radiogroup" aria-label="Language you speak in this video">
         <button data-v="kokni">Kokni</button><button data-v="hindi">Hindi</button><button data-v="english">English</button>
@@ -91,12 +118,12 @@
       </div>
       <button id="transcribe" class="main">Transcribe</button>
       <button id="scriptMatch" class="wide">Use only my script, do not transcribe</button>
+      </details>
       <p class="note" id="scriptNote" role="status"></p>
       <ul id="scriptList"></ul>
       <button id="forget" class="quiet" hidden></button>
       <button id="packRemove" class="quiet" hidden>Remove the speech pack (1 GB)</button>
-      <div id="subTools" hidden>
-        <h2>How the subtitles look</h2>
+      <details id="subTools" hidden><summary>How the subtitles look</summary>
         <label class="switch"><span>Show subtitles</span><input type="checkbox" id="subsOn"></label>
         <p class="note">Drag the subtitles on the video to place them.</p>
         <label class="slide"><span>Subtitle size <b id="subSizeV"></b></span><input type="range" id="subSize" min="2.5" max="10" step="0.1"></label>
@@ -104,7 +131,7 @@
         <div class="choices" id="subPlain" role="radiogroup" aria-label="Letters in the subtitles">
           <button data-v="1">small letters, no marks</button><button data-v="0">As written</button>
         </div>
-      </div>
+      </details>
     </section>
     <section data-tab="punch" hidden>
       <div id="noText">
@@ -112,14 +139,17 @@
         <button id="goSubs" class="main">Go to subtitles</button>
       </div>
       <div id="textTools" hidden>
-        <p class="note">Tap the words that should show big and red. Words next to each other show together. Drag a punch word on the video to place it.</p>
+        <p class="note">Tap the words that should show big and red. Words next to each other show together. </p>
         <div id="wordList"></div>
+        <details><summary>Size and place</summary>
+        <p class="note">Drag a punch word on the video to place it.</p>
         <label class="slide"><span>Punch word size <b id="punchSizeV"></b></span><input type="range" id="punchSize" min="5" max="30" step="0.5"></label>
         <h2>When I drag a punch word, move</h2>
         <div class="choices" id="punchEach" role="radiogroup" aria-label="What dragging a punch word moves">
           <button data-v="0">All punch words</button><button data-v="1">Only that one</button>
         </div>
         <button id="resetPlaces" class="wide">Put text back in its usual place</button>
+        </details>
       </div>
     </section>
     <section data-tab="zoom" hidden>
@@ -142,11 +172,9 @@
       <button class="main" id="export">Save video</button>
       <div id="done" hidden><p id="doneMsg" role="status"></p><button class="wide" id="share">Share</button></div>
     </section>
-    <button id="next" class="wide"></button>
   </div>
-  <nav id="tabs">
-    <button data-tab="noise"><b>1</b>Audio</button><button data-tab="pauses"><b>2</b>Pauses</button><button data-tab="repeats"><b>3</b>Repeats</button><button data-tab="subs"><b>4</b>Subtitles</button><button data-tab="punch"><b>5</b>Punch</button><button data-tab="zoom"><b>+</b>Zoom</button><button data-tab="export"><b>✓</b>Save</button>
-  </nav>
+  </div>
+  </div>
 </main>
 
 <div id="busy" hidden role="alertdialog" aria-labelledby="busyMsg"><div>

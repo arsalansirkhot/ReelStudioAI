@@ -19,7 +19,7 @@ cp node_modules/mediabunny/dist/bundles/mediabunny.min.mjs node_modules/@mediabu
 cp node_modules/@lofcz/deepfilternet-web/dist/index.js web/vendor/deepfilter.mjs
 cp node_modules/@lofcz/deepfilternet-web/dist/df_bg.wasm web/vendor/
 cp node_modules/@echogarden/espeak-ng-emscripten/{espeak-ng.js,espeak-ng.data} web/vendor/
-for f in anton-latin-400 poppins-latin-500 poppins-latin-800 poppins-devanagari-500 poppins-devanagari-800; do
+for f in figtree-latin-400 figtree-latin-500 figtree-latin-600 figtree-latin-700 anton-latin-400 poppins-latin-500 poppins-latin-800 poppins-devanagari-500 poppins-devanagari-800; do
   cp node_modules/@fontsource/${f%%-*}/files/$f-normal.woff2 web/vendor/$f.woff2
 done
 node tests/dsp.test.mjs

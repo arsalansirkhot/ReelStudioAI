@@ -38,6 +38,21 @@ export async function readAudio(src, onProgress) {
   return (await ctx.startRendering()).getChannelData(0);
 }
 
+/** Small pictures for the timeline, one at a time. Where it can, it reads only full frames, which is quick on any phone. */
+export async function thumbnails(src, onPicture, ready) {
+  const packets = new MB.EncodedPacketSink(src.video), step = Math.max(0.7, src.duration / 150), times = [];
+  for (let t = 0; t < src.duration; t += step) {
+    const k = await packets.getKeyPacket(t, { metadataOnly: true });
+    const at = k && t - k.timestamp < 1.5 ? k.timestamp : t;                // some edited videos have a full frame only every few seconds
+    if (at > (times[times.length - 1] ?? -1)) times.push(at);
+    if (!(await ready())) return;
+  }
+  for await (const p of new MB.CanvasSink(src.video, { height: 160 }).canvasesAtTimestamps(times)) {
+    if (p) onPicture({ t: Math.max(0, p.timestamp), c: p.canvas });
+    if (!(await ready())) return;
+  }
+}
+
 export async function exportVideo({ src, pcm, keep, plan, zoomStyle, focusY, short, shape, fill, move, turn, text, target, signal, onProgress }) {
   const { fps } = src, view = turned(src, turn);
   const [w, h] = outputSize(view, short, shape, fill), at = place(view, shape, fill, move);

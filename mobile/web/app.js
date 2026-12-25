@@ -1,12 +1,14 @@
 import * as D from './dsp.js';
 import { drawBackdrop, outputSize, place, ratioOf, turned, turning } from './frame.js';
-import { FONTS, current, drawText, punchPlan, subtitlePlan, wordKey, wordsOf } from './text.js';
+import { FONTS, current, drawText, punchPlan, shift, subtitlePlan, wordKey, wordsOf } from './text.js';
 import { alike, retype, skeleton } from './transcript.js';
 import { Picture } from './picture.js';
-import { openVideo, readAudio, exportVideo, BufferTarget, StreamTarget } from './export.js';
+import { Timeline } from './timeline.js';
+import { openVideo, readAudio, exportVideo, thumbnails, BufferTarget, StreamTarget } from './export.js';
 
 const $ = (id) => document.getElementById(id);
 const phone = window.Phone;                                                // the Android side; absent in a browser
+const icon = (name) => `<svg class="i" aria-hidden="true"><use href="#i-${name}"/></svg>`;
 const clockText = (t) => { const d = Math.round(t * 10); return `${Math.floor(d / 600)}:${(d % 600 / 10).toFixed(1).padStart(4, '0')}`; };
 
 // ---------------------------------------------------------------- background work
@@ -41,13 +43,13 @@ const HOME = { sub: { x: 0.5, y: 0.91 }, punch: { x: 0.5, y: 0.33 } };         /
 const usualSize = ({ width, height }) => (width > height ? 3.6 : 5.2);
 const defaults = () => ({
   clean: false, strength: 'natural', preset: 'Normal', ...D.CUT_PRESETS.Normal, offsetDb: -22,
-  likeness: 0.7, accepted: [], manual: [], zoomMode: 'other', flips: [], zoomStyle: 'slow', amount: 15, focus: 35, size: 1080,
+  likeness: 0.7, accepted: [], kept: [], manual: [], zoomMode: 'other', flips: [], zoomStyle: 'slow', amount: 15, focus: 35, size: 1080,
   turn: 0, shape: 'original', fill: true, move: 50, script: { text: '', language: remembered('language') || 'kokni', heard: false, lines: [], takes: [], notes: [] },
   subs: true, subSize: 0, subCount: 4, subPlain: true, subAt: { ...HOME.sub },
-  chosen: [], punchSize: 16, punchAt: { ...HOME.punch }, punchPlaces: {}, punchEach: false,
+  chosen: [], punchSize: 16, punchAt: { ...HOME.punch }, punchPlaces: {}, punchEach: false, times: {},
 });
 let S = defaults(), V = null;                                              // S: choices, V: the loaded video
-let keep = [], plan = [], spans = [], repeats = [], text = null, history = [], sel = null;
+let keep = [], plan = [], spans = [], repeats = [], text = null, history = [], undone = [], sel = null;
 
 const view = () => turned(V, S.turn);                                      // the video's size as it is shown
 const same = (a, b) => Math.abs(a - b) < 0.3;
@@ -78,9 +80,18 @@ function findSpans() {
   return out;
 }
 
+/** Notes the state before a change, for Undo. */
+function noteUndo(before) { history.push(before); if (history.length > 50) history.shift(); undone = []; }
 function change(fn, { undo = true } = {}) {
-  if (undo) { history.push(structuredClone(S)); if (history.length > 50) history.shift(); }
+  if (undo) noteUndo(structuredClone(S));
   fn(S); refresh();
+}
+function planText() {
+  text = {
+    subs: S.subs ? subtitlePlan(S.script, keep, { count: S.subCount, plain: S.subPlain, times: S.times }) : [],
+    punches: punchPlan(S.script, keep, S.chosen, S.punchPlaces, S.punchAt, S.times),
+    subAt: S.subAt, subSize: S.subSize, punchSize: S.punchSize,
+  };
 }
 
 function refresh() {
@@ -98,11 +109,7 @@ function refresh() {
     return { from, to, text, key, on };
   });
   plan = spans.filter((s) => s.on).map((s) => ({ from: s.from, to: s.to, amount: S.amount / 100 }));
-  text = {
-    subs: S.subs ? subtitlePlan(S.script, keep, { count: S.subCount, plain: S.subPlain }) : [],
-    punches: punchPlan(S.script, keep, S.chosen, S.punchPlaces, S.punchAt),
-    subAt: S.subAt, subSize: S.subSize, punchSize: S.punchSize,
-  };
+  planText();
   P.load(D.srcToOut(at, keep));
   draw();
 }
@@ -144,31 +151,29 @@ const P = {
     this.t0 = this.ctx.currentTime + 0.05 - this.pos;
     this.node.start(this.ctx.currentTime + 0.05, this.pos);
     this.playing = true;
-    if (!this.only && !inView(this.src())) look(this.src() - W.span * 0.05, W.span);
     picture.start(this.parts, this.pos);
-    $('play').textContent = 'Pause';
+    showPlay(true);
     this.loop();
   },
   stop() {
     cancelAnimationFrame(this.raf);
     this.node?.stop(); this.node = null;
-    if (this.only && this.playing) { this.only = null; this.buf = null; this.pos = this.back; }
+    if (this.only && this.playing) { this.only = null; this.buf = null; this.pos = this.back; if (sel) line.center((sel[0] + sel[1]) / 2); }
     picture.stop();
     this.playing = false;
-    $('play').textContent = 'Play';
+    showPlay(false);
   },
   loop() {
     const now = this.ctx.currentTime - this.t0 - (this.ctx.outputLatency || 0);
-    const seen = inView(this.src());
     this.pos = Math.max(this.pos, now);
-    if (seen && !this.only && !fingers.size && !inView(this.src())) look(this.src() - W.span * 0.05, W.span);   // the strip follows
     const end = this.until ?? D.totalOf(this.parts);
     if (this.pos >= end) { this.pos = end; this.stop(); this.show(true); return; }
     this.show(false);
     this.raf = requestAnimationFrame(() => this.loop());
   },
-  show(exact) {
-    if (exact) picture.still(D.outToSrc(this.pos, this.parts)); else this.pair(picture.follow(this.parts, this.pos));
+  /** src: a moment of the original to look at while sliding, which may be one that is cut. */
+  show(exact, src) {
+    if (exact) picture.still(src ?? Math.min(D.outToSrc(this.pos, this.parts), V.duration - 0.03)); else this.pair(picture.follow(this.parts, this.pos));
     const z = this.only ? 1 : D.zoomAt(plan, this.pos, S.zoomStyle), pic = $('pic');
     pic.style.transformOrigin = `50% ${S.focus}%`;
     pic.style.transform = z === 1 ? '' : `scale(${z})`;
@@ -176,7 +181,8 @@ const P = {
     if (t - this.backAt > 100) { this.backAt = t; drawBack(); }              // the blurred edges can change more slowly
     showText();
     $('now').textContent = clockText(this.pos);
-    drawWave();
+    if (src === undefined && (this.playing || !sel)) line.center(this.src());
+    line.draw();
   },
   /** Sound and picture stay together: if the picture is not ready, the sound pauses for that moment. */
   pair(waiting) {
@@ -190,54 +196,48 @@ const P = {
 };
 
 // ---------------------------------------------------------------- drawing
-// The sound strip shows W.span seconds of the original video from W.from on; stretching makes the span shorter.
-const W = { from: 0, span: 1, base: null };
-const minSpan = () => Math.min(1.5, V.duration / 1.01);
-const xOf = (t) => (t - W.from) / W.span, timeAt = (x) => W.from + x * W.span;
-const inView = (t) => t >= W.from && t <= W.from + W.span;
-function look(from, span) {
-  W.span = Math.min(V.duration, Math.max(minSpan(), span));
-  W.from = Math.min(V.duration - W.span, Math.max(0, from));
-  const times = V.duration / W.span;
-  $('stretch').value = 100 * Math.log(times) / Math.log(V.duration / minSpan());
-  $('stretchV').textContent = `${times.toFixed(times > 9.5 ? 0 : 1)}×`;
-  drawWaveBase(); drawWave();
+const showPlay = (on) => { $('play').innerHTML = icon(on ? 'pause' : 'play'); $('play').setAttribute('aria-label', on ? 'Pause' : 'Play'); };
+let tool = null, pick = null;                                              // the open sheet, and the text chosen on the timeline
+const WHOLE = ['pauses', 'repeats'];                                       // these show the whole video, with the cut parts dark
+let whole = null;
+const line = new Timeline($('line'), () => ({ lane: WHOLE.includes(tool) ? whole : keep, keep, plan, peaks: V && (sound()?.peaks || V.peaks), text, sel, pick, thumbs: V.thumbs, turn: S.turn }), {
+  touch() { if (P.playing) { P.stop(); P.show(true); } },
+  slide(src) { P.pos = Math.min(D.srcToOut(src, keep), Math.max(0, D.totalOf(keep) - 0.02)); P.show(true, src); },
+  stretched() { $('stretch').value = line.stretched * 100; },
+  select(i, t) {
+    sel[i] = i ? Math.max(t, sel[0] + 0.05) : Math.min(t, sel[1] - 0.05);
+    line.draw(); drawSelection(); picture.still(sel[i]);                   // the picture at the edge being moved
+  },
+  pick: choosePick,
+  text({ kind, id, part }, by) {
+    moving ??= { before: structuredClone(S), list: listOf(kind) };
+    S.times = { ...moving.before.times };
+    for (const [k, [a, b]] of Object.entries(shift(moving.list, id, part, by, D.totalOf(keep)))) S.times[k] = [D.outToSrc(a, keep), D.outToSrc(b - 1e-3, keep) + 1e-3];
+    planText(); shown = ''; showText(); line.draw(); drawPick();
+  },
+  textDone() { if (!moving) return; noteUndo(moving.before); moving = null; refresh(); },
+});
+let moving = null;
+const listOf = (kind) => (kind === 'sub' ? text.subs : text.punches);
+
+/** Chooses a text on the timeline: it gets handles, and its own buttons take the place of the tools. */
+function choosePick(p) {
+  if (!p && !pick) return;
+  pick = p;
+  if (!p) $('toast').hidden = true;
+  if (p && tool && !(tool === 'punch' && p.kind === 'punch')) openTab(null);
+  draw();
+  if (p && !remembered('movedText')) { remember('movedText', true); toast('Drag it to move it. Drag its white ends to change how long it stays.'); }
 }
-function drawWaveBase() {
-  if (!$('wave').clientWidth) return;                                      // hidden while typing
-  const c = $('wave'), k = devicePixelRatio || 1, w = c.width = Math.round(c.clientWidth * k), h = c.height = Math.round(c.clientHeight * k);
-  W.base = new OffscreenCanvas(w, h);
-  const g = W.base.getContext('2d'), pk = sound()?.peaks || V.peaks, x = (t) => xOf(t) * w;
-  if (V.top?.of !== pk) V.top = { of: pk, db: 20 * Math.log10(pk.reduce((a, b) => Math.max(a, b), 1e-3)) };
-  g.fillStyle = '#2b3c38';
-  for (const [a, b] of keep) g.fillRect(x(a), 0, x(b) - x(a), h);
-  g.fillStyle = '#ffc247';
-  for (const z of plan) for (const [a, b] of keepBetween(z.from, z.to)) g.fillRect(x(a), 0, x(b) - x(a), 4 * k);
-  let o = 0;
-  for (let px = 0; px < w; px++) {
-    let m = 1e-5;
-    const t = timeAt((px + 0.5) / w), end = timeAt((px + 1) / w) * 200;    // 200 peaks a second
-    for (let i = Math.floor(timeAt(px / w) * 200); i <= end && i < pk.length; i++) m = Math.max(m, pk[i]);
-    while (o < keep.length && keep[o][1] < t) o++;
-    g.fillStyle = o < keep.length && t >= keep[o][0] ? '#6fc7ae' : '#7d4038';
-    const y = Math.max(1, (20 * Math.log10(m) - V.top.db + 45) / 45 * h * 0.8);
-    g.fillRect(px, (h - y) / 2 + 2 * k, 1, y);
-  }
-  if (W.span < V.duration * 0.99) {                                        // which piece of the whole video is showing
-    g.fillStyle = '#16211f'; g.fillRect(0, h - 4 * k, w, 4 * k);
-    g.fillStyle = '#a9bcb6'; g.fillRect(W.from / V.duration * w, h - 4 * k, Math.max(8 * k, W.span / V.duration * w), 4 * k);
-  }
-  if (sel) {
-    const [a, b] = sel.map(x);
-    g.fillStyle = 'rgb(232 112 95 / .35)'; g.fillRect(a, 0, b - a, h);
-    g.fillStyle = '#e8705f';
-    for (const e of [a, b]) { g.fillRect(e - k, 0, 2 * k, h); g.beginPath(); g.arc(e, h / 2, 9 * k, 0, 7); g.fill(); }
-  }
-}
-function keepBetween(from, to) {
-  const out = []; let o = 0;
-  for (const [a, b] of keep) { const s = Math.max(from, o), e = Math.min(to, o + b - a); if (e > s) out.push([a + s - o, a + e - o]); o += b - a; }
-  return out;
+function drawPick() {
+  const it = pick && listOf(pick.kind).find((x) => x.id === pick.id);
+  if (!it) pick = null;
+  const bar = pick && !tool;
+  $('pickBar').hidden = !bar; $('tools').hidden = !!tool || !!bar;
+  // The bars are equally high, so the timeline does not move away under the finger. The times go in the top line.
+  $('length').replaceChildren(...(bar ? [`${(it.to - it.from).toFixed(1)} s`, small(` from ${clockText(it.from)}`)] : [minutes(D.totalOf(keep)), small(` was ${minutes(V.duration)}`)]));
+  if (!bar) return;
+  $('pickEdit').hidden = pick.kind !== 'sub' || !S.script.heard; $('pickOff').hidden = pick.kind !== 'punch'; $('pickUsual').disabled = !S.times[it.id];
 }
 /** Shapes the preview exactly like the saved video. */
 function layoutFrame() {
@@ -271,11 +271,13 @@ function showText() {
   if (drag?.guide) { g.fillStyle = '#ffc247'; g.fillRect(c.width / 2 - 1, 0, 2, c.height); }
 }
 
-let drag = null;
+let drag = null, justDragged = false;
 function startDrag(e) {
+  justDragged = false;
   const c = $('text'), r = c.getBoundingClientRect(), k = c.width / r.width, x = (e.clientX - r.left) * k, y = (e.clientY - r.top) * k, slack = 14 * k;
   const hit = ['punch', 'sub'].find((n) => boxes[n] && x > boxes[n].x - slack && x < boxes[n].x + boxes[n].w + slack && y > boxes[n].y - slack && y < boxes[n].y + boxes[n].h + slack);
   if (!hit) return;
+  justDragged = true;
   if (P.playing) { P.stop(); P.show(true); }                               // hold the text still under the finger
   const b = boxes[hit];
   c.setPointerCapture(e.pointerId);
@@ -298,7 +300,7 @@ function endDrag() {
   if (!drag) return;
   const { moved, before } = drag;
   drag = null; shown = '';
-  if (moved) { history.push(before); refresh(); } else showText();
+  if (moved) { noteUndo(before); refresh(); } else showText();
 }
 
 function drawTextTabs() {
@@ -318,7 +320,11 @@ function drawTextTabs() {
       b.addEventListener('click', () => {
         change((s) => { s.chosen = on ? s.chosen.filter((c) => c !== key) : [...s.chosen, key]; });
         const times = mine.flatMap((t) => t.words.filter((x) => x[0] === k)).map((x) => D.srcToOut((x[1] + x[2]) / 2, keep));
-        if (!on && times.length) { P.stop(); P.pos = Math.min(times[times.length - 1], D.totalOf(keep) - 0.05); P.show(true); }   // show it straight away
+        if (!on && times.length) {
+          P.stop(); P.pos = Math.min(times[times.length - 1], D.totalOf(keep) - 0.05);
+          const it = current(text.punches, P.pos);                         // show it straight away, ready to be moved
+          pick = it ? { kind: 'punch', id: it.id } : null; P.show(true);
+        }
       });
       box.append(b);
     });
@@ -330,13 +336,6 @@ function drawBack() {
   const c = $('back'), v = picture.front;
   if (!c.hidden && v.readyState >= 2) drawBackdrop(c.getContext('2d'), c.width, c.height, turning((g, ...r) => g.drawImage(v, ...r), S.turn), view());
 }
-function drawWave() {
-  if (!W.base) return;
-  const c = $('wave'), g = c.getContext('2d'), k = devicePixelRatio || 1;
-  g.clearRect(0, 0, c.width, c.height); g.drawImage(W.base, 0, 0);
-  g.fillStyle = '#eef4f1'; g.fillRect(xOf(D.outToSrc(P.pos, P.parts)) * c.width - k, 0, 2 * k, c.height);
-}
-
 function row(text, small, ...buttons) {
   const li = document.createElement('li'), d = document.createElement('div'), s = document.createElement('small');
   d.textContent = text; s.textContent = small; d.append(s); li.append(d);
@@ -355,24 +354,63 @@ function hear(...t) {                                                      // fr
   P.start();
 }
 
-/** Selecting a part on the sound strip, in the original video's seconds. */
+/** Selecting a part on the timeline, in the original video's seconds. */
+let own = false, turnOf = 0;                                               // own: cutting a part yourself; turnOf: which repeat is shown
 function startSelection(from, to) {
   P.stop();
   sel = [Math.max(0, from), Math.min(V.duration, to)];
-  const long = sel[1] - sel[0], span = Math.min(Math.max(W.span, long * 1.4), Math.max(long * 2.5, 4));   // stretched enough to be exact, with both handles in view
-  look((sel[0] + sel[1] - span) / 2, span);
-  drawSelection(); picture.still(sel[0]);
-  $('selecting').scrollIntoView({ block: 'nearest' });
+  line.stretch(Math.min(Math.max(line.pps, 40), Math.max(10, line.c.clientWidth * 0.62 / (sel[1] - sel[0]))));   // both handles in view
+  line.center((sel[0] + sel[1]) / 2);
+  P.pos = D.srcToOut(sel[0], keep); P.show(true, sel[0]);
+  $('stretch').value = line.stretched * 100;
+  drawSelection();
 }
 function drawSelection() {
-  $('select').hidden = !!sel; $('selecting').hidden = !sel;
-  if (sel) $('selNote').textContent = `${(sel[1] - sel[0]).toFixed(2)} s selected. Drag the two red handles on the sound strip to set where the part starts and ends.`;
+  $('select').hidden = own; $('selecting').hidden = !own;
+  if (own && sel) $('selNote').textContent = `${(sel[1] - sel[0]).toFixed(2)} s selected. Drag the two red handles on the timeline to set where the part starts and ends.`;
+}
+/** What was decided about a suggested repeat: cut, own (cut with moved edges), kept, or nothing yet. */
+const decided = (r) => (S.accepted.some((k) => same(k, r.from)) ? 'cut' : S.manual.some(([a, b]) => r.to > a + 0.05 && r.from < b - 0.05) ? 'own' : S.kept.some((k) => same(k, r.from)) ? 'kept' : '');
+/** Shows one suggested repeat at a time, with its cut on the timeline. */
+function showRepeat(i) {
+  own = false; sel = null;
+  turnOf = Math.max(0, Math.min(repeats.length - 1, i));
+  const r = repeats[turnOf];
+  if (r && !['cut', 'own'].includes(decided(r))) startSelection(r.from, r.to);
+  else if (r) { P.stop(); line.center((r.from + r.to) / 2); P.pos = D.srcToOut(r.to, keep); P.show(true, r.to); }
+  draw();
+}
+function nextRepeat() {
+  const open = (r) => !decided(r), after = repeats.findIndex((r, i) => i > turnOf && open(r)), any = repeats.findIndex(open);
+  showRepeat(after >= 0 ? after : any >= 0 ? any : turnOf);
+}
+function drawRepeats() {
+  const n = repeats.length, left = repeats.filter((r) => !decided(r)).length, r = repeats[Math.min(turnOf, n - 1)], state = r && decided(r);
+  $('oneRepeat').hidden = !n || own;
+  if (tool === 'repeats') $('sheetTitle').textContent = n && !own ? `Repeat ${Math.min(turnOf, n - 1) + 1} of ${n}` : 'Repeats';
+  if (r) {
+    $('repText').textContent = r.text || `${clockText(r.from)} to ${clockText(r.to)}`;
+    const gone = state === 'cut' || state === 'own';
+    $('repChoose').hidden = gone; $('repBack').hidden = !gone; $('repWithout').disabled = gone; $('repHear').disabled = gone;
+    $('repKeep').setAttribute('aria-pressed', String(state === 'kept'));
+    $('repPrev').disabled = turnOf < 1; $('repNext').disabled = turnOf >= n - 1;
+  }
+  $('repeatNote').hidden = own;
+  $('repeatNote').textContent = V.repeatsBusy ? 'Looking for repeats…' : !n ? 'No repeats found. Try to find more below, or cut a part yourself.'
+    : !left ? 'You have checked all repeats.' : state === 'cut' || state === 'own' ? 'This take is cut. The later one stays.'
+    : 'The earlier take is in the red box and the later one stays. Drag the red handles to adjust.';
+  $('cutAll').hidden = left < 2 || own;
+  const badge = $('tools').querySelector('[data-tab=repeats]');
+  if (left) badge.dataset.count = left; else delete badge.dataset.count;
 }
 
+const minutes = (t) => `${Math.floor(Math.round(t) / 60)}:${String(Math.round(t) % 60).padStart(2, '0')}`;
+const small = (t) => { const s = document.createElement('small'); s.textContent = t; return s; };
+const seen = new Set();                                                    // tools that were opened for this video
 function draw() {
   const total = D.totalOf(keep);
-  $('length').textContent = `${clockText(V.duration)} now ${clockText(total)}`;
-  $('undo').disabled = !history.length;
+  whole = [[0, V.duration]];
+  $('undo').disabled = !history.length; $('redo').disabled = !undone.length;
   $('cleanOn').checked = S.clean; choose('strength', S.strength); $('compare').disabled = !S.clean;
   $('compare').textContent = P.original ? 'Listen to the cleaned sound' : 'Listen to the original sound';
   choose('preset', S.preset);
@@ -383,21 +421,10 @@ function draw() {
   $('pauseNote').textContent = S.preset === 'Off' ? 'Pauses are kept.' : `${cut.toFixed(1)} s of pauses removed. If soft words get cut, move Quiet speech to the left.`;
 
   choose('sens', S.likeness);
-  const n = repeats.length;
-  $('repeatNote').textContent = V.repeatsBusy ? 'Looking for repeats…' : n
-    ? `${n} likely ${n === 1 ? 'repeat' : 'repeats'} found. Press Hear to play both takes. Cut removes the earlier one and keeps the last. Adjust lets you move where the cut starts and ends.`
-    : 'No repeats found. Try Find more, or cut a part yourself below.';
-  $('cutAll').hidden = n < 2 || activeRepeats().length === n;
-  $('repeatList').replaceChildren(...repeats.map((r) => {
-    const on = S.accepted.some((k) => same(k, r.from));
-    return row(r.text || `${clockText(r.from)} to ${clockText(r.to)}`, `${r.text ? `At ${clockText(r.from)}, ` : ''}${(r.to - r.from).toFixed(1)} s, ${on ? 'cut' : 'not cut'}`,
-      ['Hear', '', () => hear(r.from, r.to, r.nextFrom, r.nextTo)],
-      ['Adjust', '', () => startSelection(r.from, r.to)],
-      [on ? 'Restore' : 'Cut', on ? '' : 'off', () => change((s) => { s.accepted = on ? s.accepted.filter((k) => !same(k, r.from)) : [...s.accepted, r.from]; })]);
-  }));
+  drawRepeats();
   drawSelection();
   $('manualList').replaceChildren(...S.manual.map((m, i) => row(`${clockText(m[0])} to ${clockText(m[1])}`, 'cut by you',
-    ['Restore', '', () => change((s) => { s.manual.splice(i, 1); })])));
+    ['Put back', '', () => change((s) => { s.manual.splice(i, 1); })])));
 
   choose('zoomMode', S.zoomMode); choose('zoomStyle', S.zoomStyle);
   $('amount').value = S.amount; $('amountV').textContent = `${S.amount}%`;
@@ -410,14 +437,15 @@ function draw() {
     })])));
 
   choose('ratio', S.shape); choose('fill', S.fill ? 1 : 0); $('move').value = S.move;
-  $('shape').textContent = S.shape === 'original' ? 'Shape' : `Shape ${S.shape}`;
   $('fitting').hidden = S.shape === 'original'; $('moveRow').hidden = !S.fill;
   drawScript(); drawTextTabs(); layoutFrame();
 
   choose('size', S.size);
   const [w, h] = outputSize(view(), S.size, S.shape, S.fill);
   $('exportNote').textContent = `${w} × ${h}, ${V.fps} frames per second, ${clockText(total)} long. Keep the app open while it saves.`;
-  drawWaveBase(); drawWave();
+  const done = { noise: S.clean, pauses: seen.has('pauses'), repeats: seen.has('repeats'), subs: S.subs && S.script.takes.length > 0, punch: S.chosen.length > 0, zoom: seen.has('zoom') };
+  for (const b of $('tools').children) b.classList.toggle('done', done[b.dataset.tab]);
+  drawPick(); line.draw();
 }
 
 /** Moves the ends of a take and spreads its words over the new length. */
@@ -556,12 +584,13 @@ async function transcribe() {
     };
     editing = null;
     change((s) => {
-      s.chosen = []; s.punchPlaces = {}; s.subs = true;
+      s.chosen = []; s.punchPlaces = {}; s.times = {}; s.subs = true;
       s.script = {
         text, language, heard: true, lines: lines.map((l) => l.words.map((w) => w.text).join(' ')), notes: lines.map(({ script, swapped }) => ({ script, swapped })),
         takes: lines.map((l, line) => { const words = l.words.map((w, k) => [k, ...place(w)]); return { line, from: words[0][1], to: words[words.length - 1][2], part: 1, score: 0, words }; }),
       };
     });
+    $('setup').open = false; $('panels').scrollTop = 0;
     if (language !== 'english' && heard.every((h) => h.lang === 'en')) toast('This video sounds like English. Choose English and transcribe again if so.');
   } catch (e) { console.error(e); toast(`The video could not be transcribed: ${e.message}`); }
   finally { phone.hearDone(); busy(); phone.awake(false); }
@@ -584,6 +613,7 @@ async function matchScript() {
   try {
     const { lines, takes } = await run('match', { ...sound(), text, language }, tick);
     change((s) => { s.script = { text, language, heard: false, lines, takes, notes: [] }; });
+    if (takes.length) { $('setup').open = false; $('panels').scrollTop = 0; }
     if (!takes.length) toast('No sentence of the script was found in this video.');
   } catch (e) { console.error(e); toast(`The script could not be matched: ${e.message}`); }
   finally { busy(); phone?.awake(false); }
@@ -611,21 +641,30 @@ async function load(file) {
     for (const v of raw) if (Math.abs(v) > peak) peak = Math.abs(v);
     if (peak < 0.001) throw new Error('The sound in this video is silent, so there are no pauses to find.');
     if (V) { URL.revokeObjectURL(V.url); V.input.dispose(); }
-    V = { ...src, file, raw, db, peaks, lufs, peak, cleaned: {}, repeats: [], url: URL.createObjectURL(file) };
-    S = defaults(); history = []; W.span = V.duration; W.from = 0;
+    V = { ...src, file, raw, db, peaks, lufs, peak, cleaned: {}, repeats: [], thumbs: [], url: URL.createObjectURL(file) };
+    S = defaults(); history = []; undone = []; seen.clear(); pick = null; whole = [[0, V.duration]]; line.pps = 62; line.at = 0;
     S.subSize = usualSize(V);                               // the sample's size; tall videos need larger letters
     await Promise.all(FONTS.map((f) => document.fonts.load(f, 'Aaअ'))); sel = null; keep = []; P.pos = 0; P.original = false;
     $('start').hidden = true; $('editor').hidden = false; $('done').hidden = true;
     picture.open(V.url);
-    openTab('noise');
+    openTab(null);
     refresh();
     busy();
+    drawThumbs(V);
     await lookForRepeats();
   } catch (e) {
     console.error(e);
     busy();
     (V ? toast : (m) => { $('startMsg').textContent = m; })(e.message || 'This video could not be opened.');
   } finally { phone?.awake(false); }
+}
+
+/** The timeline's small pictures come in while the person is already working, and wait while the video plays. */
+async function drawThumbs(mine) {
+  const pause = (ms) => new Promise((ok) => setTimeout(ok, ms));
+  const ready = async () => { while (V === mine && (P.playing || !$('busy').hidden)) await pause(300); return V === mine; };
+  try { await thumbnails(mine, (t) => { mine.thumbs.push(t); if (!P.playing && V === mine) line.draw(); }, ready); }
+  catch (e) { console.error(e); }                                          // the timeline works without them
 }
 
 async function lookForRepeats() {
@@ -638,6 +677,7 @@ async function lookForRepeats() {
   } catch (e) { toast(e.message); }
   V.repeatsBusy = false;
   refresh();
+  if (tool === 'repeats' && !own && !P.playing) nextRepeat();
 }
 
 async function ensureClean(strength) {
@@ -701,17 +741,25 @@ async function save() {
 }
 
 // ---------------------------------------------------------------- controls
-// The order of work. Shape is not a step; it opens from its own button.
-const STEPS = [['noise'], ['pauses', 'Remove pauses'], ['repeats', 'Remove repeats'], ['subs', 'Subtitles'], ['punch', 'Punch words'], ['zoom', 'Zoom'], ['export', 'Save']];
-let tab = 'noise';
+// The order of work. Shape and Save are not steps; they open from their own buttons.
+const STEPS = [['noise', 'Audio'], ['pauses', 'Pauses'], ['repeats', 'Repeats'], ['subs', 'Subtitles'], ['punch', 'Punch words'], ['zoom', 'Zoom']];
+const TITLES = { ...Object.fromEntries(STEPS), shape: 'Shape of the video', export: 'Save video' };
+/** Opens a tool in place of the tool bar, or goes back to the bar when there is no name. */
 function openTab(name) {
-  if (sel && name !== 'repeats') $('selCancel').click();
-  tab = name;
+  if (P.only) P.stop();
+  const at = V && keep.length ? P.src() : 0;
+  sel = null; own = false; tool = name;
+  if (name) { pick = null; $('toast').hidden = true; }
+  $('sheet').hidden = !name; document.body.classList.toggle('open', !!name);
+  if (!name) { if (V && keep.length) { line.center(at); draw(); } return; }
+  seen.add(name);
   for (const s of document.querySelectorAll('#panels > section')) s.hidden = s.dataset.tab !== name;
-  for (const b of $('tabs').children) b.setAttribute('aria-current', String(b.dataset.tab === name));
-  const next = STEPS[STEPS.findIndex(([n]) => n === name) + 1];
-  $('next').hidden = name === 'shape' || !next; if (next) $('next').textContent = `Next: ${next[1]}`;
-  $('panels').scrollTop = 0;
+  const step = STEPS.findIndex(([n]) => n === name), next = step >= 0 && STEPS[step + 1];
+  $('next').hidden = !next; if (next) $('next').textContent = `Next: ${next[1]}`;
+  $('sheetTitle').textContent = TITLES[name]; $('panels').scrollTop = 0;
+  if (name === 'subs') $('setup').open = !S.script.takes.length;
+  line.center(at);
+  if (name === 'repeats' && repeats.length) { const i = repeats.findIndex((r) => !decided(r)); showRepeat(i < 0 ? 0 : i); } else draw();
 }
 const onChoice = (id, fn) => $(id).addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) fn(b.dataset.v); });
 /** One undo step per drag, however many small moves it has. */
@@ -724,13 +772,32 @@ $('pick').onclick = () => $('file').click();
 $('close').onclick = () => { P.stop(); $('file').click(); };
 $('file').onchange = () => { const f = $('file').files[0]; $('file').value = ''; if (f) load(f); };
 $('play').onclick = () => { if (P.playing) { P.stop(); P.show(true); } else P.start(); };
-$('undo').onclick = async () => {
-  const last = history.pop(), sens = S.likeness;
+/** Undo and Redo: takes the last state from one list and puts the present one in the other. */
+async function goBack(from, to) {
+  const last = from[from.length - 1], sens = S.likeness;
   if (last.clean && !(await ensureClean(last.strength))) return;
+  from.pop(); to.push(structuredClone(S));
   S = last; if (!S.clean) P.original = false;
-  refresh(); if (S.likeness !== sens) lookForRepeats();
+  sel = null; own = false; refresh();
+  if (S.likeness !== sens) lookForRepeats(); else if (tool === 'repeats' && repeats.length) showRepeat(turnOf);
+}
+$('undo').onclick = () => goBack(history, undone);
+$('redo').onclick = () => goBack(undone, history);
+$('tools').onclick = (e) => { const b = e.target.closest('button'); if (b) openTab(b.dataset.tab); };
+$('sheetDone').onclick = () => openTab(null);
+$('save').onclick = () => { P.stop(); openTab('export'); };
+$('full').onclick = () => document.body.classList.toggle('full');
+$('pickDone').onclick = () => choosePick(null);
+$('pickPlay').onclick = () => { const it = listOf(pick.kind).find((x) => x.id === pick.id); P.stop(); P.pos = Math.max(0, it.from - 0.3); P.start(Math.min(D.totalOf(keep), it.to + 0.3)); };
+$('pickUsual').onclick = () => change((s) => { s.times = { ...s.times }; delete s.times[pick.id]; });
+$('pickOff').onclick = () => {
+  const it = text.punches.find((x) => x.id === pick.id), gone = it.keys;
+  pick = null; change((s) => { s.chosen = s.chosen.filter((k) => !gone.includes(k)); });
 };
-$('tabs').onclick = (e) => { const b = e.target.closest('button'); if (b) openTab(b.dataset.tab); };
+$('pickEdit').onclick = () => {
+  const it = text.subs.find((x) => x.id === pick.id);
+  $('toast').hidden = true; openTab('subs'); editing = it.line; draw(); $('scriptList').querySelector('.edit input')?.focus();
+};
 $('cleanOn').onchange = async (e) => {
   const on = e.target.checked;
   if (on && !(await ensureClean(S.strength))) { e.target.checked = false; return; }
@@ -743,27 +810,42 @@ onSlide('minSilence', (s, v) => { s.minSilence = v; s.preset = 'Custom'; });
 onSlide('pad', (s, v) => { s.pad = v; s.preset = 'Custom'; });
 onSlide('offset', (s, v) => { s.offsetDb = v; });
 onChoice('sens', (v) => { change((s) => { s.likeness = Number(v); }); lookForRepeats(); });
-$('cutAll').onclick = () => change((s) => { s.accepted = repeats.map((r) => r.from); });
-$('stretch').oninput = () => {
-  const span = V.duration * (minSpan() / V.duration) ** ($('stretch').value / 100);
-  look((sel ? (sel[0] + sel[1]) / 2 : D.outToSrc(P.pos, P.parts)) - span / 2, span);
-};
+$('cutAll').onclick = () => { P.stop(); sel = null; change((s) => { s.accepted = repeats.filter((r) => !['own', 'kept'].includes(decided(r))).map((r) => r.from); }); showRepeat(turnOf); };
+$('stretch').oninput = () => { line.stretched = $('stretch').value / 100; };
 $('select').onclick = () => {
-  const at = Math.min(D.outToSrc(P.pos, P.parts), V.duration - 0.5);
-  startSelection(at, at + 2);
+  const at = Math.min(line.srcAt(line.w / 2), V.duration - 0.5);
+  own = true; startSelection(at, at + 2); draw();
 };
+const hearWithout = () => hear(sel[0] - 1.5, sel[0], sel[1], sel[1] + 1.5);
 $('selHear').onclick = () => hear(...sel);
-$('selWithout').onclick = () => hear(sel[0] - 1.5, sel[0], sel[1], sel[1] + 1.5);
-$('selCancel').onclick = () => { P.stop(); sel = null; draw(); drawWaveBase(); drawWave(); };
-$('selCut').onclick = () => {
+$('selWithout').onclick = $('repWithout').onclick = hearWithout;
+$('selCancel').onclick = () => { P.stop(); if (repeats.length) showRepeat(turnOf); else { own = false; sel = null; draw(); } };
+/** Cuts the selected part. It takes the place of a suggested cut that it touches. */
+function cutSelection() {
   const [a, b] = sel;
-  P.stop(); sel = null;
+  P.stop(); sel = null; own = false;
   change((s) => {
-    // This cut takes the place of a suggested one that it touches.
     s.accepted = s.accepted.filter((k) => !repeats.some((q) => same(q.from, k) && q.to > a && q.from < b));
     s.manual.push([a, b]);
   });
-  P.seek(D.srcToOut(a, keep));
+  line.center(b); P.pos = D.srcToOut(b, keep); P.show(true);
+}
+$('selCut').onclick = cutSelection;
+$('repPrev').onclick = () => showRepeat(turnOf - 1);
+$('repNext').onclick = () => showRepeat(turnOf + 1);
+$('repHear').onclick = () => { const r = repeats[turnOf]; hear(sel[0], sel[1], r.nextFrom, r.nextTo); };
+$('repKeep').onclick = () => { const r = repeats[turnOf]; P.stop(); change((s) => { s.kept = [...s.kept.filter((k) => !same(k, r.from)), r.from]; }); nextRepeat(); };
+$('repCut').onclick = () => {
+  const r = repeats[turnOf], usual = Math.abs(sel[0] - r.from) < 0.02 && Math.abs(sel[1] - r.to) < 0.02;
+  P.stop();
+  if (usual) { sel = null; change((s) => { s.accepted = [...s.accepted, r.from]; }); } else cutSelection();
+  nextRepeat();
+};
+$('repBack').onclick = () => {
+  const r = repeats[turnOf];
+  P.stop();
+  change((s) => { s.accepted = s.accepted.filter((k) => !same(k, r.from)); s.manual = s.manual.filter(([a, b]) => !(r.to > a + 0.05 && r.from < b - 0.05)); });
+  showRepeat(turnOf);
 };
 onChoice('zoomMode', (v) => change((s) => { s.zoomMode = v; s.flips = []; }));
 onChoice('zoomStyle', (v) => change((s) => { s.zoomStyle = v; }));
@@ -776,7 +858,7 @@ $('packGet').onclick = () => { const e = phone.packGet(); toast(e ? `The downloa
 $('packOpen').onclick = () => { const e = phone.packOpen(); if (e) toast(`The file could not be chosen: ${e}`); };
 $('packRemove').onclick = () => phone.packRemove();
 $('forget').onclick = () => { const all = remembered('spellings') || {}; delete all[S.script.language]; remember('spellings', all); draw(); };
-$('next').onclick = () => openTab(STEPS[STEPS.findIndex(([name]) => name === tab) + 1][0]);
+$('next').onclick = () => openTab(STEPS[STEPS.findIndex(([name]) => name === tool) + 1][0]);
 // Correcting a line needs the room of the video too, like typing the script.
 $('scriptList').addEventListener('focusin', (e) => { if (e.target.matches('.edit input')) { clearTimeout(typing); document.body.classList.add('typing'); } });
 $('scriptList').addEventListener('focusout', (e) => { if (e.target.matches('.edit input')) typing = setTimeout(() => document.body.classList.remove('typing'), 300); });
@@ -785,6 +867,7 @@ for (const id of ['subSize', 'subCount', 'punchSize']) onSlide(id, (s, v) => { s
 onChoice('subPlain', (v) => change((s) => { s.subPlain = v === '1'; }));
 onChoice('punchEach', (v) => change((s) => { s.punchEach = v === '1'; }));
 $('resetPlaces').onclick = () => change((s) => { s.subAt = { ...HOME.sub }; s.punchAt = { ...HOME.punch }; s.punchPlaces = {}; });
+$('text').onclick = () => { if (!justDragged) $('play').click(); };
 $('text').onpointerdown = startDrag; $('text').onpointermove = moveDrag;
 $('text').onpointerup = $('text').onpointercancel = endDrag;
 $('rotate').onclick = () => change((s) => {
@@ -813,48 +896,8 @@ $('textFile').onchange = async () => {
 $('scriptMatch').onclick = matchScript;
 $('export').onclick = save;
 $('share').onclick = () => phone?.share();
-// Sound strip: tap to go there, two fingers to stretch it, one finger to slide it when stretched, red handles for a selection.
-const fingers = new Map();
-let grip = null;
-const spot = (e) => { const r = $('wave').getBoundingClientRect(); return { x: (e.clientX - r.left) / r.width, px: r.width }; };
-const goTo = (x) => P.seek(D.srcToOut(Math.min(V.duration - 0.001, Math.max(0, timeAt(x))), keep));
-$('wave').onpointerdown = (e) => {
-  $('wave').setPointerCapture(e.pointerId);
-  const { x, px } = spot(e);
-  fingers.set(e.pointerId, x);
-  if (fingers.size > 1) {
-    const [a, b] = fingers.values();
-    grip = { kind: 'stretch', t: timeAt((a + b) / 2), apart: Math.max(0.05, Math.abs(a - b)), span: W.span };
-    return;
-  }
-  const far = sel ? sel.map((t) => Math.abs(xOf(t) - x) * px) : [Infinity], i = far[1] < far[0] || (far[1] === far[0] && x > xOf(sel?.[1])) ? 1 : 0;
-  if (far[i] < 26) { P.stop(); grip = { kind: 'handle', i, off: sel[i] - timeAt(x) }; }
-  else if (W.span < V.duration * 0.99) grip = { kind: 'slide', x, from: W.from, moved: false };
-  else { grip = { kind: 'scrub' }; goTo(x); }
-};
-$('wave').onpointermove = (e) => {
-  if (!grip || !fingers.has(e.pointerId)) return;
-  const { x, px } = spot(e);
-  fingers.set(e.pointerId, x);
-  if (grip.kind === 'stretch') {
-    const [a, b] = fingers.values(), span = Math.min(V.duration, Math.max(minSpan(), grip.span * grip.apart / Math.max(0.05, Math.abs(a - b))));
-    look(grip.t - (a + b) / 2 * span, span);
-  } else if (grip.kind === 'handle') {
-    const t = Math.min(V.duration, Math.max(0, timeAt(x) + grip.off));
-    sel[grip.i] = grip.i ? Math.max(t, sel[0] + 0.05) : Math.min(t, sel[1] - 0.05);
-    drawWaveBase(); drawWave(); drawSelection();
-    picture.still(sel[grip.i]);                                            // the picture at the edge being moved
-  } else if (grip.kind === 'slide') {
-    if (Math.abs(x - grip.x) * px > 8) grip.moved = true;
-    if (grip.moved) look(grip.from - (x - grip.x) * W.span, W.span);
-  } else goTo(x);
-};
-$('wave').onpointerup = $('wave').onpointercancel = (e) => {
-  if (!fingers.delete(e.pointerId)) return;
-  if (grip?.kind === 'slide' && !grip.moved && e.type === 'pointerup') goTo(spot(e).x);
-  grip = null;                                                             // after stretching, the finger that stays does nothing
-};
-new ResizeObserver(() => { if (V) { layoutFrame(); drawWaveBase(); drawWave(); } }).observe($('stage'));
+new ResizeObserver(() => { if (V) { layoutFrame(); line.draw(); } }).observe($('stage'));
+new ResizeObserver(() => { if (V) line.draw(); }).observe($('line'));
 window.onHide = () => { if (P.playing) { P.stop(); P.show(true); } };       // also called by Android when the app is left
 document.addEventListener('visibilitychange', () => { if (document.hidden) window.onHide(); });
 /** Android's Back button: true means the app dealt with it. */
@@ -862,7 +905,10 @@ window.onBack = () => {
   if (document.body.classList.contains('typing')) { document.activeElement.blur(); return true; }
   if (!$('busy').hidden) { if (!$('busyCancel').hidden) $('busyCancel').click(); return true; }
   if (P.playing) { P.stop(); return true; }
-  if (sel) { $('selCancel').click(); return true; }
+  if (document.body.classList.contains('full')) { document.body.classList.remove('full'); return true; }
+  if (own) { $('selCancel').click(); return true; }
+  if (pick) { choosePick(null); return true; }
+  if (tool) { openTab(null); return true; }
   return false;
 };
 if (!window.VideoEncoder || !window.AudioDecoder || !HTMLScriptElement.supports?.('importmap')) {

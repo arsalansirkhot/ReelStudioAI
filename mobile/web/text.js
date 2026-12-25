@@ -17,39 +17,66 @@ function spoken(script, keep) {
     take.words.forEach(([k, a, b]) => {
       const mid = (a + b) / 2, from = srcToOut(a, keep), to = srcToOut(b, keep);
       if (!bare(words[k]) || !keep.some(([x, y]) => mid >= x && mid < y)) return;
-      out.push({ text: words[k], key: wordKey(script, take.line, k), k, group, from, to });
+      out.push({ line: take.line, text: words[k], key: wordKey(script, take.line, k), k, group, at: a, from, to });
     });
   });
   return out.sort((a, b) => a.from - b.from);
 }
 
+// Times set by hand on the timeline are kept per text, in the original video's seconds, so later cuts do not shift them.
+// A text goes by when its first and last word are said.
+const nameOf = (first, last) => `${Math.round(first.at * 100)}-${Math.round(last.at * 100)}`;
+function byHand(list, times, keep) {
+  const out = list.map((x) => (times[x.id] ? { ...x, from: srcToOut(times[x.id][0], keep), to: srcToOut(times[x.id][1], keep) } : x))
+    .sort((a, b) => a.from - b.from);
+  out.forEach((x, i) => { if (out[i + 1] && x.to > out[i + 1].from) x.to = out[i + 1].from; });
+  return out.filter((x) => x.to - x.from > 0.04);
+}
+/**
+ * Moves one text ("move") or one of its ends ("from", "to") by some seconds. The texts next to it make room, down to
+ * 0.2 s each. Returns the texts that changed: {id: [from, to]}.
+ */
+export function shift(list, id, part, by, total) {
+  const i = list.findIndex((x) => x.id === id), { from, to } = list[i], prev = list[i - 1], next = list[i + 1], least = 0.2;
+  const low = Math.min(from, prev ? prev.from + least : 0), high = Math.max(to, next ? next.to - least : total);
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  let a = from, b = to;
+  if (part === 'move') { const d = clamp(by, low - from, high - to); a += d; b += d; }
+  else if (part === 'from') a = clamp(from + by, low, Math.max(from, to - least));
+  else b = clamp(to + by, Math.min(to, from + least), high);
+  const out = { [id]: [a, b] };
+  if (prev && prev.to > a) out[prev.id] = [prev.from, a];
+  if (next && next.from < b) out[next.id] = [b, next.to];
+  return out;
+}
+
 /** Subtitles of a few words each, never running over from one sentence into the next. */
-export function subtitlePlan(script, keep, { count, plain }) {
+export function subtitlePlan(script, keep, { count, plain, times = {} }) {
   const groups = [];
   for (const w of spoken(script, keep)) {
     const g = groups[groups.length - 1];
     if (g && g.group === w.group && g.words.length < count) g.words.push(w); else groups.push({ group: w.group, words: [w] });
   }
-  return groups.map((g, i) => {
+  return byHand(groups.map((g, i) => {
     const from = g.words[0].from, end = g.words[g.words.length - 1].to + 0.25, next = groups[i + 1]?.words[0].from ?? totalOf(keep);
     const text = g.words.map((w) => (plain ? bare(w.text).toLowerCase() : w.text)).join(' ');
-    return { text, from, to: next - end < 0.6 ? next : end };
-  });
+    return { id: nameOf(g.words[0], g.words[g.words.length - 1]), line: g.words[0].line, text, from, to: next - end < 0.6 ? next : end };
+  }), times, keep);
 }
 
 /** Chosen words that follow each other become one punch text, up to about 20 letters. */
-export function punchPlan(script, keep, chosen, places, home) {
+export function punchPlan(script, keep, chosen, places, home, times = {}) {
   const out = [];
   for (const w of spoken(script, keep)) {
     if (!chosen.includes(w.key)) continue;
     const p = out[out.length - 1], text = bare(w.text).toUpperCase();
-    if (p && p.group === w.group && p.last === w.k - 1 && p.text.length + text.length < 20) { p.text += ` ${text}`; p.last = w.k; p.end = w.to; }
-    else out.push({ key: w.key, group: w.group, last: w.k, text, from: w.from, end: w.to });
+    if (p && p.group === w.group && p.last === w.k - 1 && p.text.length + text.length < 20) { p.text += ` ${text}`; p.last = w.k; p.end = w.to; p.id = nameOf(p.first, w); p.keys.push(w.key); }
+    else out.push({ key: w.key, keys: [w.key], first: w, id: nameOf(w, w), group: w.group, last: w.k, text, from: w.from, end: w.to });
   }
-  return out.map((p, i) => ({
-    key: p.key, text: p.text, from: p.from, at: places[p.key] || home,
+  return byHand(out.map((p, i) => ({
+    id: p.id, key: p.key, keys: p.keys, text: p.text, from: p.from, at: places[p.key] || home,
     to: Math.min(Math.max(p.end + 0.2, p.from + 0.6), out[i + 1]?.from ?? Infinity, totalOf(keep)),
-  }));
+  })), times, keep);
 }
 
 export const current = (list, t) => list.find((x) => t >= x.from && t < x.to);

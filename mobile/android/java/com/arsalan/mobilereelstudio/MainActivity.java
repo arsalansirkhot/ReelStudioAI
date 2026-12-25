@@ -50,7 +50,7 @@ public class MainActivity extends Activity {
         super.onCreate(state);
         speech = new Speech(new File(getNoBackupFilesDir(), "speech"));
         web = new WebView(this);
-        web.setBackgroundColor(0xff16211f);
+        web.setBackgroundColor(0xff0b0b0c);
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
