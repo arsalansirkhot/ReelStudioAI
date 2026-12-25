@@ -2,6 +2,7 @@
 import * as MB from './vendor/mediabunny.min.mjs';
 import { RATE, toMono, zoomAt } from './dsp.js';
 import { drawText } from './text.js';
+import { steadied } from './steady.js';
 import { evenOut } from './music.js';
 import { brightAt, drawHook, drawOutro, hookLength } from './hook.js';
 import { drawBackdrop, outputSize, place, turned, turning } from './frame.js';
@@ -130,7 +131,7 @@ export async function layOf(src, url) {
  */
 export async function cutOut(src, turn, times, ask, onPicture, ready) {
   const view = turned(src, turn), k = 768 / Math.max(view.width, view.height), even = (v) => Math.max(64, Math.round(v * k / 32) * 32);
-  const w = even(view.width), h = even(view.height), lay = await src.lay, small = new OffscreenCanvas(w, h), g = small.getContext('2d', { willReadFrequently: true }), out = [];
+  const w = even(view.width), h = even(view.height), lay = await src.lay, small = new OffscreenCanvas(w, h), g = small.getContext('2d', { willReadFrequently: false }), out = [];
   for await (const frame of new MB.VideoSampleSink(src.video).samplesAtTimestamps(times)) {
     if (!frame) continue;
     turning(painter(frame, lay), turn)(g, 0, 0, w, h);
@@ -147,9 +148,32 @@ export async function cutOut(src, turn, times, ask, onPicture, ready) {
   return out;
 }
 
+/**
+ * Measures the camera's movement through the whole video. ask({first, w, h, pixels}) answers for one frame. Returns
+ * {w, h, moves}, see steady.js.
+ */
+export async function measureShake(src, ask, onProgress, signal) {
+  const lay = await src.lay, k = 360 / Math.max(src.width, src.height), w = Math.round(src.width * k / 4) * 4, h = Math.round(src.height * k / 4) * 4;
+  const small = new OffscreenCanvas(w, h), g = small.getContext('2d', { alpha: false, willReadFrequently: false }), moves = [], waiting = [];   // the graphics chip makes the picture small
+  g.imageSmoothingQuality = 'high';
+  const take = async () => { const { t, answer } = waiting.shift(); moves.push({ t, ...await answer }); };
+  for await (const frame of new MB.VideoSampleSink(src.video).samples()) {
+    if (signal.aborted) { frame.close(); throw new DOMException('Cancelled', 'AbortError'); }
+    painter(frame, lay)(g, 0, 0, w, h);
+    const t = frame.timestamp;
+    frame.close();
+    waiting.push({ t, answer: ask({ first: !moves.length && !waiting.length, w, h, pixels: g.getImageData(0, 0, w, h).data }) });
+    if (waiting.length > 3) await take();                                  // the next frame is read while the last ones are measured
+    if (moves.length % 10 === 0) onProgress(t / src.duration);
+  }
+  while (waiting.length) await take();
+  return { w, h, moves };
+}
+
 let layer;
-/** Draws only the person, enlarged by zoom {z, x, y}: the picture, kept where the cut-out nearest to moment t says so. draw(g) draws the picture. */
-export function drawPerson(ctx, w, h, masks, t, box, zoom, draw) {
+/** Draws only the person, enlarged by zoom {z, x, y}: the picture, kept where the cut-out nearest to moment t says so. draw(g) draws the picture
+ * and only(g, c) the cut-out c, at the same place. */
+export function drawPerson(ctx, w, h, masks, t, zoom, draw, only) {
   const near = masks.reduce((a, b) => (Math.abs(b.t - t) < Math.abs(a.t - t) ? b : a));
   layer ??= new OffscreenCanvas(1, 1);
   if (layer.width !== w || layer.height !== h) { layer.width = w; layer.height = h; }
@@ -159,11 +183,14 @@ export function drawPerson(ctx, w, h, masks, t, box, zoom, draw) {
   g.setTransform(zoom.z, 0, 0, zoom.z, zoom.x, zoom.y);
   draw(g);
   g.globalCompositeOperation = 'destination-in';
-  g.drawImage(near.c, box.x * w, box.y * h, box.w * w, box.h * h);
+  only(g, near.c);
   ctx.drawImage(layer, 0, 0);
 }
 
-export async function exportVideo({ src, sound, hook, outro, masks, keep, plan, zoomStyle, focusY, short, shape, fill, move, turn, text, target, signal, onProgress }) {
+/** The cut-out was made from the picture as recorded, so it is steadied in the same way. c is already turned. */
+export const cutOutPainter = (c, steady, t, turn) => turning(steadied(turning((g, ...r) => g.drawImage(c, ...r), (4 - turn) % 4), steady, t), turn);
+
+export async function exportVideo({ src, sound, hook, outro, masks, steady, keep, plan, zoomStyle, focusY, short, shape, fill, move, turn, text, target, signal, onProgress }) {
   const { fps } = src, lay = await src.lay, view = turned(src, turn);
   const [w, h] = outputSize(view, short, shape, fill), at = place(view, shape, fill, move);
   const bare = at.w < 0.999 || at.h < 0.999;                               // the picture does not cover the frame
@@ -201,12 +228,12 @@ export async function exportVideo({ src, sound, hook, outro, masks, keep, plan, 
         const z = zoomAt(plan, t, zoomStyle), zoom = { z, x: w * (1 - z) * 0.5, y: h * (1 - z) * focusY }, bright = brightAt(hook, t);
         ctx.setTransform(z, 0, 0, z, zoom.x, zoom.y);
         if (bright !== 1) ctx.filter = `brightness(${bright})`;
-        const paint = turning(painter(frame, lay), turn);
+        const paint = turning(steadied(painter(frame, lay), steady, frame.timestamp), turn), box = [at.x * w, at.y * h, at.w * w, at.h * h];
         if (bare) drawBackdrop(ctx, w, h, paint, view);
-        paint(ctx, at.x * w, at.y * h, at.w * w, at.h * h);
+        paint(ctx, ...box);
         ctx.setTransform(1, 0, 0, 1, 0, 0);                                // the text stays still while the picture zooms
         ctx.filter = 'none';
-        drawHook(ctx, w, h, t, hook, masks?.length ? () => drawPerson(ctx, w, h, masks, frame.timestamp, at, zoom, (g) => paint(g, at.x * w, at.y * h, at.w * w, at.h * h)) : null);
+        drawHook(ctx, w, h, t, hook, masks?.length ? () => drawPerson(ctx, w, h, masks, frame.timestamp, zoom, (g) => paint(g, ...box), (g, c) => cutOutPainter(c, steady, frame.timestamp, turn)(g, ...box)) : null);
         if (hook?.style !== 'intro' || t >= hookLength(hook)) drawText(ctx, w, h, t, text);   // the intro has its own words
         frame.close();
       }

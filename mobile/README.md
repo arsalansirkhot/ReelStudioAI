@@ -1,6 +1,6 @@
 # MobileReelStudio
 
-A separate Android app (Android 10 or newer): clean noise, remove pauses, remove repeats, zoom on sentences, follow a script, show subtitles and punch words, choose the shape, add an opening effect, an end card and music, save to the gallery. Everything runs on the phone, and the app has no internet permission.
+A separate Android app (Android 10 or newer): clean noise, steady shaky video, remove pauses, remove repeats, zoom on sentences, follow a script, show subtitles and punch words, choose the shape, add an opening effect, an end card and music, save to the gallery. Everything runs on the phone, and the app has no internet permission.
 
 - `web/`: the app's screens and logic. `picture.js` keeps the preview picture with the sound, `text.js` draws subtitles and punch words, `script.js` lines the script up with the voice, `dsp.js` is the sound analysis, `export.js` writes the MP4, `timeline.js` draws the timeline and handles touches on it, `app.js` is the screen.
 - `android/`: a small shell that shows those pages, opens the video picker and saves to the gallery.
@@ -17,3 +17,7 @@ Kokni and Hindi can also be put into English. Turbo cannot translate, so this us
 ## Hook, outro and music
 
 These follow the desktop app's Visual hook, Outro and Add audio pages. `web/hook.js` draws the opening and the end card, for the preview and the saved video alike. For the opening words, `web/cutout.js` cuts the person out of the first seconds in the background, and `drawPerson` in `export.js` puts them in front of the words. `web/music.js` mixes the music under the voice and makes the hook's two sounds itself. The person picks a music folder once; Android then lets the app read that folder and nothing else, so no permission is needed.
+
+## Stabilising
+
+`web/steady.js` follows about 130 points from frame to frame, works out how the camera moved, and finds a smooth way through that movement that stays within the chosen crop. The whole video gets one fixed crop, the smallest that hides every edge. `steadied` draws a frame with its own correction, in the preview and in the saved video.

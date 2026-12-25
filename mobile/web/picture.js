@@ -16,7 +16,7 @@ export class Picture {
     }
   }
 
-  open(url) { this.stop(); this.wanted = null; this.single = false; for (const v of [this.front, this.back]) { v.since = 0; v.cue = null; v.src = url; } }
+  open(url) { this.stop(); this.wanted = null; this.single = false; for (const v of [this.front, this.back]) { v.since = 0; v.cue = null; v.shownAt = undefined; v.src = url; } }
 
   jump(v, t) { v.since = performance.now(); v.currentTime = t; }
 

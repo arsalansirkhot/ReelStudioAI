@@ -128,3 +128,26 @@ console.log('transcript ok');
   assert.equal(H.brightAt({ style: 'flash', speed: 1 }, 0), 0); assert.equal(H.brightAt({ style: 'flash', speed: 1 }, 0.3), 1);
 }
 console.log('hook, outro and music ok');
+{
+  const Y = await import('../web/steady.js'), w = 200, h = 120, n = 60;
+  // A picture with detail, moved by a known shake: the tracker must find it, and the smooth way must stay inside the crop
+  const seen = (x, y) => 128 + 50 * Math.sin(x / 7 + Math.sin(y / 11) * 2) + 50 * Math.cos(y / 6 + Math.sin(x / 13) * 2), at = (i) => [3 * Math.sin(i * 1.9) + i * 0.2, 2 * Math.cos(i * 2.3), 0.01 * Math.sin(i * 1.3)];
+  const T = new Y.Tracker(w, h), moves = [];
+  for (let i = 0; i < n; i++) {
+    const [dx, dy, turn] = at(i), px = new Uint8ClampedArray(w * h * 4), c = Math.cos(turn), s = Math.sin(turn);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const a = x - w / 2 - dx, b = y - h / 2 - dy; px.fill(seen(c * a + s * b, c * b - s * a), 4 * (y * w + x), 4 * (y * w + x) + 3); }
+    moves.push({ t: i / 30, ...T.next(px) });
+  }
+  let error = 0;
+  for (let i = 1; i < n; i++) { assert.ok(!moves[i].cut); error += Math.abs(moves[i].move[2] - (at(i)[2] - at(i - 1)[2])) / (n - 1); }
+  assert.ok(error < 0.0006, `turn off by ${error}`);
+  const jump = (list) => list.slice(2).reduce((s, v, i) => s + Math.abs(v - 2 * list[i + 1] + list[i]), 0);
+  for (const strength of Object.keys(Y.STRENGTHS)) {
+    const p = Y.steadyPath(moves, w, h, strength), real = [], calm = [];
+    let x = 0;
+    moves.forEach((m, i) => { x += m.move[0]; real.push(x); calm.push(x + p.fix[4 * i] * w); assert.ok(Y.covers([p.fix[4 * i] * w, p.fix[4 * i + 1] * w, p.fix[4 * i + 2], p.fix[4 * i + 3]], p.zoom, w, h)); });
+    assert.ok(jump(calm) < jump(real) * 0.1, `${strength}: ${jump(calm)} of ${jump(real)}`); assert.ok(p.zoom <= 1 / (1 - Y.STRENGTHS[strength].crop) + 1e-9);
+  }
+  const blank = new Y.Tracker(w, h); blank.next(new Uint8ClampedArray(w * h * 4)); assert.deepEqual(blank.next(new Uint8ClampedArray(w * h * 4)).move, [0, 0, 0, 0]);
+  console.log('steady ok');
+}

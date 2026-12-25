@@ -5,8 +5,9 @@ import { alike, retype, skeleton } from './transcript.js';
 import { Picture } from './picture.js';
 import { Timeline } from './timeline.js';
 import { HOOK_FONTS, brightAt, drawHook, drawOutro, hookLength, hookSoundAt, introPhrases, typedPhrases } from './hook.js';
+import { steadied } from './steady.js';
 import { hookSound, mix } from './music.js';
-import { openVideo, openSong, readAudio, exportVideo, cutOut, drawPerson, layOf, thumbnails, BufferTarget, StreamTarget } from './export.js';
+import { openVideo, openSong, readAudio, exportVideo, cutOut, drawPerson, cutOutPainter, measureShake, layOf, thumbnails, BufferTarget, StreamTarget } from './export.js';
 
 const $ = (id) => document.getElementById(id);
 const phone = window.Phone;                                                // the Android side; absent in a browser
@@ -47,6 +48,7 @@ const HOME = { sub: { x: 0.5, y: 0.91 }, punch: { x: 0.5, y: 0.33 } };         /
 const usualSize = ({ width, height }) => (width > height ? 3.6 : 5.2);
 const defaults = () => ({
   clean: false, strength: 'natural', preset: 'Normal', ...D.CUT_PRESETS.Normal, offsetDb: -22,
+  steady: { on: false, strength: 'balanced' },
   likeness: 0.7, accepted: [], kept: [], manual: [], zoomMode: 'other', flips: [], zoomStyle: 'slow', amount: 15, focus: 35, size: 1080,
   turn: 0, shape: 'original', fill: true, move: 50, script: { text: '', language: remembered('language') || 'kokni', into: remembered('into') || 'same', heard: false, lines: [], takes: [], notes: [] },
   subs: true, subSize: 0, subCount: 4, subPlain: true, subAt: { ...HOME.sub },
@@ -59,6 +61,11 @@ let S = defaults(), V = null;                                              // S:
 let hook = null, outro = null;                                             // the opening and the end card, ready to draw; null when off
 let keep = [], plan = [], spans = [], repeats = [], text = null, history = [], undone = [], sel = null;
 
+/** What takes the shake out, or null. */
+const steady = () => (S.steady.on && !unsteadied && V?.steady?.[S.steady.strength]) || null;
+let unsteadied = false;                                                    // looking at the picture as it was recorded
+/** Draws the picture of a <video> as the finished video shows it, steadied and turned. */
+const picturePainter = (v) => turning(steadied((g, ...r) => g.drawImage(v, ...r), steady(), v.shownAt ?? v.currentTime), S.turn);
 /** Length of the finished video. The end card comes after the edit. */
 const full = () => D.totalOf(keep) + (outro?.seconds || 0);
 const view = () => turned(V, S.turn);                                      // the video's size as it is shown
@@ -134,7 +141,7 @@ function refresh() {
 
 // ---------------------------------------------------------------- playing the edit
 // The edited sound is the clock; the picture follows it over the cuts (see picture.js).
-const picture = new Picture([$('video'), $('video2')], () => { drawBack(); showOver(); });
+const picture = new Picture([$('video'), $('video2')], () => { drawSteady(); drawBack(); showOver(); });
 const P = {
   pos: 0, playing: false, only: null, back: 0, node: null, ctx: null, until: null, original: false, backAt: 0,
   get parts() { return this.only || keep; },
@@ -202,6 +209,7 @@ const P = {
   /** src: a moment of the original to look at while sliding, which may be one that is cut. */
   show(exact, src) {
     if (this.ended && !exact) { if (picture.playing) picture.stop(); this.pair(false); } else if (exact) picture.still(src ?? Math.min(D.outToSrc(this.pos, this.parts), V.duration - 0.03)); else this.pair(picture.follow(this.parts, this.pos));
+    if (picture.front !== steadyOf) drawSteady();                          // the two copies of the video changed places
     const z = this.only ? 1 : D.zoomAt(plan, this.pos, S.zoomStyle), pic = $('pic');
     pic.style.transformOrigin = `50% ${S.focus}%`;
     pic.style.transform = z === 1 ? '' : `scale(${z})`;
@@ -290,6 +298,11 @@ function layoutFrame() {
     v.left = `${p.x * w + (bw - vw) / 2}px`; v.top = `${p.y * w / r + (bh - vh) / 2}px`;
     v.transform = S.turn ? `rotate(${S.turn * 90}deg)` : '';
   }
+  const still = $('steady'), sharp = devicePixelRatio || 1;
+  still.hidden = !steady();
+  still.style.width = `${p.w * w}px`; still.style.height = `${p.h * w / r}px`; still.style.left = `${p.x * w}px`; still.style.top = `${p.y * w / r}px`;
+  still.width = Math.round(p.w * w * sharp); still.height = Math.round(p.h * w / r * sharp);
+  drawSteady();
   const bare = p.w < 0.999 || p.h < 0.999, c = $('back');
   if (c.hidden === bare) c.hidden = !bare;
   const o = $('text'), k = devicePixelRatio || 1;
@@ -313,6 +326,53 @@ function showText() {
   if (drag?.guide) { g.fillStyle = '#ffc247'; g.fillRect(c.width / 2 - 1, 0, 2, c.height); }
 }
 
+let steadyOf = null;
+/**
+ * The steadied picture. It is drawn once for every frame the video shows, with the correction for exactly that frame:
+ * moving the video itself would be a frame early or late, and that looks like shaking.
+ */
+function drawSteady() {
+  const c = $('steady'), v = steadyOf = picture.front;
+  if (c.hidden || v.readyState < 2) return;
+  const g = c.getContext('2d', { alpha: false });
+  g.imageSmoothingQuality = 'high';
+  picturePainter(v)(g, 0, 0, c.width, c.height);
+}
+for (const v of [$('video'), $('video2')]) {
+  const shown = (_, { mediaTime }) => { v.shownAt = mediaTime; if (v === picture.front) drawSteady(); v.requestVideoFrameCallback(shown); };
+  v.requestVideoFrameCallback(shown);
+}
+
+let shaking = null;
+/** Measures the shake once for each video, and works out the smooth way for this strength. */
+async function ensureSteady(strength) {
+  if (V.steady?.[strength]) return true;
+  P.stop(); phone?.awake(true);
+  const stop = new AbortController(), mine = V;
+  try {
+    shaking ??= new Worker('steadywork.js', { type: 'module' });
+    const answers = [];
+    shaking.onmessage = ({ data }) => answers.shift().ok(data);
+    shaking.onerror = (e) => { for (const a of answers.splice(0)) a.no(new Error(e.message || 'the measuring stopped')); };
+    const ask = (what) => new Promise((ok, no) => { answers.push({ ok, no }); shaking.postMessage(what, what.pixels ? [what.pixels.buffer] : []); });
+    if (!V.shake) {
+      busy('Measuring the shake in every frame…', () => stop.abort());
+      const from = performance.now();
+      mine.shake = await measureShake(mine, ask, (p) => {
+        const left = (performance.now() - from) / p * (1 - p) / 1000;
+        $('busyMsg').textContent = `Measuring the shake in every frame… ${Math.round(p * 100)}%${p > 0.05 ? `, about ${left < 60 ? `${Math.ceil(left)} s` : `${Math.ceil(left / 60)} min`} left` : ''}`; tick(p);
+      }, stop.signal);
+    }
+    busy('Smoothing the movement…');
+    mine.steady = { ...mine.steady, [strength]: await ask({ ...mine.shake, strength }) };
+    return true;
+  } catch (e) {
+    shaking?.terminate(); shaking = null;
+    if (e.name !== 'AbortError') { console.error(e); toast(`The video could not be made steady: ${e.message}`); }
+    return false;
+  } finally { busy(); phone?.awake(false); }
+}
+
 let overlaid = '';
 /** Draws the hook and the end card over the picture, with the same functions as the saved video. */
 function showOver() {
@@ -326,9 +386,9 @@ function showOver() {
   overlaid = opening || P.ended;
   if (P.ended) return drawOutro(g, w, h, P.pos - D.totalOf(keep), outro);
   if (!opening) return;
-  const v = picture.front, masks = V.masks?.key === cutKey() ? V.masks.list : [], z = D.zoomAt(plan, P.pos, S.zoomStyle), p = place(view(), S.shape, S.fill, S.move / 100);
+  const v = picture.front, masks = V.masks?.key === cutKey() ? V.masks.list : [], z = D.zoomAt(plan, P.pos, S.zoomStyle), p = place(view(), S.shape, S.fill, S.move / 100), t = v.shownAt ?? v.currentTime, box = [p.x * w, p.y * h, p.w * w, p.h * h];
   drawHook(g, w, h, P.pos, hook, masks.length && v.readyState >= 2
-    ? () => drawPerson(g, w, h, masks, v.currentTime, p, { z, x: w * (1 - z) * 0.5, y: h * (1 - z) * S.focus / 100 }, (q) => turning((a, ...b) => a.drawImage(v, ...b), S.turn)(q, p.x * w, p.y * h, p.w * w, p.h * h)) : null);
+    ? () => drawPerson(g, w, h, masks, t, { z, x: w * (1 - z) * 0.5, y: h * (1 - z) * S.focus / 100 }, (q) => picturePainter(v)(q, ...box), (q, c) => cutOutPainter(c, steady(), t, S.turn)(q, ...box)) : null);
 }
 
 // ---------------------------------------------------------------- the person cut out for the opening words
@@ -517,7 +577,7 @@ function drawTextTabs() {
 
 function drawBack() {
   const c = $('back'), v = picture.front;
-  if (!c.hidden && v.readyState >= 2) drawBackdrop(c.getContext('2d'), c.width, c.height, turning((g, ...r) => g.drawImage(v, ...r), S.turn), view());
+  if (!c.hidden && v.readyState >= 2) drawBackdrop(c.getContext('2d'), c.width, c.height, picturePainter(v), view());
 }
 function row(text, small, ...buttons) {
   const li = document.createElement('li'), d = document.createElement('div'), s = document.createElement('small');
@@ -620,6 +680,10 @@ function draw() {
   $('undo').disabled = !history.length; $('redo').disabled = !undone.length;
   $('cleanOn').checked = S.clean; choose('strength', S.strength); $('compare').disabled = !S.clean;
   $('compare').textContent = P.original ? 'Listen to the cleaned sound' : 'Listen to the original sound';
+  $('steadyOn').checked = S.steady.on; choose('steadyHow', S.steady.strength); $('steadyBox').hidden = !S.steady.on;
+  const fixed = V.steady?.[S.steady.strength];
+  if (S.steady.on && fixed) $('steadyNote').textContent = fixed.zoom < 1.005 ? 'This video is already steady, so nothing is cut off.' : `Cuts ${(100 * (1 - 1 / fixed.zoom)).toFixed(0)}% off the width and height, so that no edges show.`;
+  $('steadyCompare').textContent = unsteadied ? 'Show the steady picture' : 'Show the original picture';
   choose('preset', S.preset);
   for (const [id, v] of [['minSilence', S.minSilence], ['pad', S.pad], ['offset', S.offsetDb]]) { $(id).value = v; $(id).disabled = S.preset === 'Off'; }
   $('minSilenceV').textContent = `${S.minSilence.toFixed(2)} s`; $('padV').textContent = `${S.pad.toFixed(2)} s`;
@@ -650,7 +714,7 @@ function draw() {
   choose('size', S.size);
   const [w, h] = outputSize(view(), S.size, S.shape, S.fill);
   $('exportNote').textContent = `${w} × ${h}, ${V.fps} frames per second, ${clockText(total)} long. Keep the app open while it saves.`;
-  const done = { noise: S.clean, pauses: seen.has('pauses'), repeats: seen.has('repeats'), subs: S.subs && S.script.takes.length > 0, punch: S.chosen.length > 0, zoom: seen.has('zoom'), hook: !!hook, outro: !!outro, music: !!S.music.id };
+  const done = { noise: S.clean, steady: S.steady.on, pauses: seen.has('pauses'), repeats: seen.has('repeats'), subs: S.subs && S.script.takes.length > 0, punch: S.chosen.length > 0, zoom: seen.has('zoom'), hook: !!hook, outro: !!outro, music: !!S.music.id };
   for (const b of $('tools').children) b.classList.toggle('done', done[b.dataset.tab]);
   drawPick(); line.draw();
 }
@@ -934,7 +998,7 @@ async function save() {
       }), { chunked: true, chunkSize: 4 << 20 });
     } else target = new BufferTarget();
     await exportVideo({
-      src: V, sound: soundtrack(), hook, outro, masks: V.masks?.list, keep, plan, zoomStyle: S.zoomStyle, focusY: S.focus / 100, short: S.size, shape: S.shape, fill: S.fill, move: S.move / 100, turn: S.turn, text, target, signal: stop.signal,
+      src: V, sound: soundtrack(), hook, outro, masks: V.masks?.list, steady: steady(), keep, plan, zoomStyle: S.zoomStyle, focusY: S.focus / 100, short: S.size, shape: S.shape, fill: S.fill, move: S.move / 100, turn: S.turn, text, target, signal: stop.signal,
       onProgress: (p) => {
         const left = (performance.now() - started) / p * (1 - p) / 1000;
         $('busyMsg').textContent = `Saving your video… ${Math.round(p * 100)}%${p > 0.05 ? `, about ${left < 60 ? `${Math.ceil(left)} s` : `${Math.ceil(left / 60)} min`} left` : ''}`;
@@ -961,13 +1025,13 @@ async function save() {
 
 // ---------------------------------------------------------------- controls
 // The order of work. Shape and Save are not steps; they open from their own buttons.
-const STEPS = [['noise', 'Audio'], ['pauses', 'Pauses'], ['repeats', 'Repeats'], ['subs', 'Subtitles'], ['punch', 'Punch words'], ['zoom', 'Zoom'], ['hook', 'Hook'], ['outro', 'Outro'], ['music', 'Music']];
+const STEPS = [['noise', 'Audio'], ['steady', 'Stabilise'], ['pauses', 'Pauses'], ['repeats', 'Repeats'], ['subs', 'Subtitles'], ['punch', 'Punch words'], ['zoom', 'Zoom'], ['hook', 'Hook'], ['outro', 'Outro'], ['music', 'Music']];
 const TITLES = { ...Object.fromEntries(STEPS), shape: 'Shape of the video', export: 'Save video' };
 /** Opens a tool in place of the tool bar, or goes back to the bar when there is no name. */
 function openTab(name) {
   if (P.only) P.stop();
   songStop();
-  sel = null; own = false; tool = name;
+  sel = null; own = false; tool = name; unsteadied = false;
   if (name) { pick = null; $('toast').hidden = true; }
   $('sheet').hidden = !name; document.body.classList.toggle('open', !!name);
   if (!name) { if (V && keep.length) { here(); draw(); } return; }
@@ -1006,7 +1070,7 @@ $('undo').onclick = () => goBack(history, undone);
 $('redo').onclick = () => goBack(undone, history);
 $('tools').onclick = (e) => { const b = e.target.closest('button'); if (b) openTab(b.dataset.tab); };
 $('sheetDone').onclick = () => openTab(null);
-$('save').onclick = () => { P.stop(); openTab('export'); };
+$('save').onclick = () => { P.stop(); unsteadied = false; openTab('export'); };
 $('full').onclick = () => document.body.classList.toggle('full');
 $('pickDone').onclick = () => choosePick(null);
 $('pickPlay').onclick = () => { const it = listOf(pick.kind).find((x) => x.id === pick.id); P.stop(); P.pos = Math.max(0, it.from - 0.3); P.start(Math.min(D.totalOf(keep), it.to + 0.3)); };
@@ -1024,6 +1088,13 @@ $('cleanOn').onchange = async (e) => {
   if (on && !(await ensureClean(S.strength))) { e.target.checked = false; return; }
   P.original = false; change((s) => { s.clean = on; });
 };
+$('steadyOn').onchange = async (e) => {
+  const on = e.target.checked;
+  if (on && !(await ensureSteady(S.steady.strength))) { e.target.checked = false; return; }
+  unsteadied = false; change((s) => { s.steady.on = on; });
+};
+onChoice('steadyHow', async (v) => { if (await ensureSteady(v)) { unsteadied = false; change((s) => { s.steady.strength = v; }); } });
+$('steadyCompare').onclick = () => { unsteadied = !unsteadied; draw(); if (!P.playing) P.start(); };
 onChoice('strength', async (v) => { if (S.clean && !(await ensureClean(v))) return; change((s) => { s.strength = v; }); });
 $('compare').onclick = () => { P.original = !P.original; P.load(P.pos); if (!P.playing) P.start(); draw(); };
 onChoice('preset', (v) => change((s) => { s.preset = v; Object.assign(s, D.CUT_PRESETS[v]); }));
