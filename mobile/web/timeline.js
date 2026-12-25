@@ -7,7 +7,7 @@ const C = { ground: '#0b0b0c', soft: '#b3b1ad', sound: '#5cc4a8', band: '#15302a
 const GRIP = 16;                                                           // width of a handle, drawn outside its box
 
 export class Timeline {
-  /** data(): {lane, keep, plan, peaks, text, sel, pick, thumbs, turn, tail (seconds of end card), hook (seconds), song (name)}. on: what to do when something is touched. */
+  /** data(): {lane, keep, plan, peaks, text, sel, pick, thumbs, turn, tail (seconds of end card), hook (seconds), song (name), mono (parts)}. on: what to do when something is touched. */
   constructor(canvas, data, on) {
     this.c = canvas; this.data = data; this.on = on; this.at = 0; this.pps = 62; this.fingers = new Map(); this.grip = null;
     canvas.onpointerdown = (e) => this.down(e);
@@ -72,6 +72,13 @@ export class Timeline {
       const x = this.x(0) + i * cell, cw = Math.min(cell, this.x(len) - x);
       this.picture(g, d, outToSrc((i + 0.5) * cell / this.pps, d.lane), x, py, cell, ph, cw);
     }
+
+    // Parts in black and white lose their colour here too
+    g.globalCompositeOperation = 'saturation'; g.fillStyle = '#808080';
+    const grey = d.mono.map(([a, b]) => [Math.max(left, this.xSrc(a)), Math.min(right, this.xSrc(b))]).filter(([a, b]) => b > a);
+    for (const [a, b] of grey) g.fillRect(a, py, b - a, ph);
+    g.globalCompositeOperation = 'source-over'; g.fillStyle = '#d0cec9';
+    for (const [a, b] of grey) g.fillRect(a, py + ph - 3, b - a, 3);
 
     // Sound, as bars that stay with the sound while it moves
     g.fillStyle = C.band; g.fillRect(left, wy, right - left, wh);

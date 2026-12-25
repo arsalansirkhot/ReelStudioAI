@@ -1,5 +1,5 @@
 import * as D from './dsp.js';
-import { drawBackdrop, outputSize, place, ratioOf, turned, turning } from './frame.js';
+import { drawBackdrop, filterAt, outputSize, place, ratioOf, turned, turning } from './frame.js';
 import { FONTS, current, drawText, punchPlan, shift, spoken, subtitlePlan, wordKey, wordsOf } from './text.js';
 import { alike, retype, skeleton } from './transcript.js';
 import { Picture } from './picture.js';
@@ -50,7 +50,7 @@ const usualSize = ({ width, height }) => (width > height ? 3.6 : 5.2);
 const defaults = () => ({
   clean: false, strength: 'natural', preset: 'Normal', ...D.CUT_PRESETS.Normal, offsetDb: -22,
   steady: { on: false, strength: 'balanced' },
-  likeness: 0.7, accepted: [], kept: [], manual: [], zoomMode: 'other', flips: [], zoomStyle: 'slow', amount: 15, focus: 35, size: 1080,
+  likeness: 0.7, accepted: [], kept: [], manual: [], zoomMode: 'other', flips: [], zoomStyle: 'slow', amount: 15, focus: 35, size: 1080, mono: [],
   turn: 0, shape: 'original', fill: true, move: 50, script: { text: '', language: remembered('language') || 'kokni', into: remembered('into') || 'same', heard: false, lines: [], takes: [], notes: [] },
   subs: true, subSize: 0, subCount: 4, subPlain: true, subAt: { ...HOME.sub },
   chosen: [], punchSize: 16, punchAt: { ...HOME.punch }, punchPlaces: {}, punchEach: false, times: {},
@@ -266,7 +266,7 @@ const WHOLE = ['pauses', 'repeats'];                                       // th
 let whole = null;
 /** Puts the timeline where the player is. */
 const here = () => { if (P.ended && !WHOLE.includes(tool)) line.at = P.pos; else line.center(P.src()); };
-const line = new Timeline($('line'), () => ({ lane: WHOLE.includes(tool) ? whole : keep, keep, plan, peaks: V && (sound()?.peaks || V.peaks), text, sel, pick, thumbs: V.thumbs, turn: S.turn, tail: outro && !WHOLE.includes(tool) ? outro.seconds : 0, hook: WHOLE.includes(tool) ? 0 : hookLength(hook), song: S.music.id && !WHOLE.includes(tool) ? S.music.name : '' }), {
+const line = new Timeline($('line'), () => ({ lane: WHOLE.includes(tool) ? whole : keep, keep, plan, peaks: V && (sound()?.peaks || V.peaks), text, sel, pick, thumbs: V.thumbs, turn: S.turn, tail: outro && !WHOLE.includes(tool) ? outro.seconds : 0, hook: WHOLE.includes(tool) ? 0 : hookLength(hook), mono: S.mono, song: S.music.id && !WHOLE.includes(tool) ? S.music.name : '' }), {
   touch() { if (P.playing) { P.stop(); P.show(true); } },
   song() { openTab('music'); },
   slide(src, at) {
@@ -276,7 +276,7 @@ const line = new Timeline($('line'), () => ({ lane: WHOLE.includes(tool) ? whole
   stretched() { $('stretch').value = line.stretched * 100; },
   select(i, t) {
     sel[i] = i ? Math.max(t, sel[0] + 0.05) : Math.min(t, sel[1] - 0.05);
-    line.draw(); drawSelection(); picture.still(sel[i]);                   // the picture at the edge being moved
+    line.draw(); drawSelection(); if (greying) drawMono(); picture.still(sel[i]);                   // the picture at the edge being moved
   },
   pick: choosePick,
   text({ kind, id, part }, by) {
@@ -401,7 +401,7 @@ let overlaid = '';
 function showOver() {
   if (!V) return;
   const c = $('over'), w = c.width, h = c.height, opening = !P.only && !P.ended && hook && P.pos < hookLength(hook), pic = $('pic');
-  const bright = opening ? brightAt(hook, P.pos) : 1, filter = bright === 1 ? '' : `brightness(${bright})`;
+  const filter = P.ended ? '' : filterAt(S.mono, P.src(), opening ? brightAt(hook, P.pos) : 1);
   if (pic.style.filter !== filter) pic.style.filter = filter;
   if (!opening && !P.ended && !overlaid) return;
   const g = c.getContext('2d');
@@ -411,7 +411,7 @@ function showOver() {
   if (!opening) return;
   const v = picture.front, masks = V.masks?.key === cutKey() ? V.masks.list : [], z = D.zoomAt(plan, P.pos, S.zoomStyle), p = place(view(), S.shape, S.fill, S.move / 100), t = v.shownAt ?? v.currentTime, box = [p.x * w, p.y * h, p.w * w, p.h * h];
   drawHook(g, w, h, P.pos, hook, masks.length && v.readyState >= 2
-    ? () => drawPerson(g, w, h, masks, t, { z, x: w * (1 - z) * 0.5, y: h * (1 - z) * S.focus / 100 }, (q) => picturePainter(v)(q, ...box), (q, c) => cutOutPainter(c, steady(), t, S.turn)(q, ...box)) : null);
+    ? () => drawPerson(g, w, h, masks, t, { z, x: w * (1 - z) * 0.5, y: h * (1 - z) * S.focus / 100 }, filter, (q) => picturePainter(v)(q, ...box), (q, c) => cutOutPainter(c, steady(), t, S.turn)(q, ...box)) : null);
 }
 
 // ---------------------------------------------------------------- the person cut out for the opening words
@@ -670,6 +670,23 @@ function drawRepeats() {
   if (left) badge.dataset.count = left; else delete badge.dataset.count;
 }
 
+/** Black and white, sentence by sentence or for a part chosen on the timeline. Kept in the original video's seconds. */
+const partOf = ({ from, to }) => [D.outToSrc(from + 1e-3, keep), D.outToSrc(to - 2e-3, keep) + 1e-3];
+const inMono = (s) => { const [a, b] = partOf(s), real = (x, y) => D.srcToOut(y, keep) - D.srcToOut(x, keep); return S.mono.reduce((n, [x, y]) => n + Math.max(0, real(Math.max(a, x), Math.min(b, y))), 0) > real(a, b) / 2; };
+function setMono(part, on) { change((s) => { s.mono = on ? D.addPart(s.mono, part, keep) : D.subtract(s.mono, [D.toEdges(part, keep)]); }); }
+let greying = false;                                                       // choosing a part on the timeline
+function drawMono() {
+  $('monoSelect').hidden = greying; $('monoSelecting').hidden = !greying; $('monoList').hidden = greying; $('monoNote').hidden = greying;
+  $('monoNone').hidden = greying || !S.mono.length;
+  if (greying && sel) $('monoSel').textContent = `${(sel[1] - sel[0]).toFixed(2)} s selected. Drag the two red handles on the timeline to set where black and white starts and ends.`;
+  $('monoList').replaceChildren(...spans.map((s, i) => {
+    const on = inMono(s);
+    return row(s.text || `${i + 1}. ${clockText(s.from)} to ${clockText(s.to)}`, s.text ? `${clockText(s.from)} to ${clockText(s.to)}` : '',
+      ['Play', '', () => { P.stop(); P.pos = s.from; P.start(s.to); }],
+      [on ? 'B&W' : 'Colour', on ? 'on' : '', () => { setMono(partOf(s), !on); if (!P.playing && !P.again) P.seek((s.from + Math.min(s.to, s.from + 1)) / 2); }]);
+  }));
+}
+
 const minutes = (t) => `${Math.floor(Math.round(t) / 60)}:${String(Math.round(t) % 60).padStart(2, '0')}`;
 /** The Hook, Outro and Music sheets. */
 function drawEnds() {
@@ -730,6 +747,7 @@ function draw() {
       c.flips = c.flips.some(mine) ? c.flips.filter((k) => !mine(k)) : [...c.flips, s.key];
     })])));
 
+  drawMono();
   choose('ratio', S.shape); choose('fill', S.fill ? 1 : 0); $('move').value = S.move;
   $('fitting').hidden = S.shape === 'original'; $('moveRow').hidden = !S.fill;
   drawScript(); drawTextTabs(); drawEnds(); layoutFrame();
@@ -737,7 +755,7 @@ function draw() {
   choose('size', S.size);
   const [w, h] = outputSize(view(), S.size, S.shape, S.fill);
   $('exportNote').textContent = `${w} × ${h}, ${V.fps} frames per second, ${clockText(total)} long. Keep the app open while it saves.`;
-  const done = { noise: S.clean, steady: S.steady.on, pauses: seen.has('pauses'), repeats: seen.has('repeats'), subs: S.subs && S.script.takes.length > 0, punch: S.chosen.length > 0, zoom: seen.has('zoom'), hook: !!hook, outro: !!outro, music: !!S.music.id };
+  const done = { noise: S.clean, steady: S.steady.on, pauses: seen.has('pauses'), repeats: seen.has('repeats'), subs: S.subs && S.script.takes.length > 0, punch: S.chosen.length > 0, zoom: seen.has('zoom'), mono: S.mono.length > 0, hook: !!hook, outro: !!outro, music: !!S.music.id };
   for (const b of $('tools').children) b.classList.toggle('done', done[b.dataset.tab]);
   drawPick(); line.draw();
 }
@@ -1068,7 +1086,7 @@ async function save() {
       }), { chunked: true, chunkSize: 4 << 20 });
     } else target = new BufferTarget();
     await exportVideo({
-      src: V, sound: await soundtrack(), hook, outro, masks: V.masks?.list, steady: steady(), keep, plan, zoomStyle: S.zoomStyle, focusY: S.focus / 100, short: S.size, shape: S.shape, fill: S.fill, move: S.move / 100, turn: S.turn, text, target, signal: stop.signal,
+      src: V, sound: await soundtrack(), hook, outro, masks: V.masks?.list, steady: steady(), mono: S.mono, keep, plan, zoomStyle: S.zoomStyle, focusY: S.focus / 100, short: S.size, shape: S.shape, fill: S.fill, move: S.move / 100, turn: S.turn, text, target, signal: stop.signal,
       onProgress: (p) => {
         const left = (performance.now() - started) / p * (1 - p) / 1000;
         $('busyMsg').textContent = `Saving your video… ${Math.round(p * 100)}%${p > 0.05 ? `, about ${left < 60 ? `${Math.ceil(left)} s` : `${Math.ceil(left / 60)} min`} left` : ''}`;
@@ -1095,13 +1113,13 @@ async function save() {
 
 // ---------------------------------------------------------------- controls
 // The order of work. Shape and Save are not steps; they open from their own buttons.
-const STEPS = [['noise', 'Audio'], ['steady', 'Stabilise'], ['pauses', 'Pauses'], ['repeats', 'Repeats'], ['subs', 'Subtitles'], ['punch', 'Punch words'], ['zoom', 'Zoom'], ['hook', 'Hook'], ['outro', 'Outro'], ['music', 'Music']];
+const STEPS = [['noise', 'Audio'], ['steady', 'Stabilise'], ['pauses', 'Pauses'], ['repeats', 'Repeats'], ['subs', 'Subtitles'], ['punch', 'Punch words'], ['zoom', 'Zoom'], ['mono', 'Black and white'], ['hook', 'Hook'], ['outro', 'Outro'], ['music', 'Music']];
 const TITLES = { ...Object.fromEntries(STEPS), shape: 'Shape of the video', export: 'Save video' };
 /** Opens a tool in place of the tool bar, or goes back to the bar when there is no name. */
 function openTab(name) {
   if (P.only) P.stop();
   songStop();
-  sel = null; own = false; tool = name; unsteadied = false;
+  sel = null; own = greying = false; tool = name; unsteadied = false;
   if (name) { pick = null; $('toast').hidden = true; }
   $('sheet').hidden = !name; document.body.classList.toggle('open', !!name);
   if (!name) { if (V && keep.length) { here(); draw(); } return; }
@@ -1141,7 +1159,7 @@ async function goBack(from, to) {
   if (!(await ensureSong(last.music))) return;
   from.pop(); to.push(structuredClone(S));
   S = last; if (!S.clean) P.original = false;
-  sel = null; own = false; refresh();
+  sel = null; own = greying = false; refresh();
   if (S.likeness !== sens) lookForRepeats(); else if (tool === 'repeats' && repeats.length) showRepeat(turnOf);
 }
 $('undo').onclick = () => goBack(history, undone);
@@ -1217,6 +1235,12 @@ $('repBack').onclick = () => {
   change((s) => { s.accepted = s.accepted.filter((k) => !same(k, r.from)); s.manual = s.manual.filter(([a, b]) => !(r.to > a + 0.05 && r.from < b - 0.05)); });
   showRepeat(turnOf);
 };
+$('monoSelect').onclick = () => { const at = Math.min(P.src(), V.duration - 0.5); greying = true; startSelection(at, at + 2); draw(); };
+const monoDone = () => { P.stop(); sel = null; greying = false; };
+$('monoHear').onclick = () => { const [a, b] = sel.map((t) => D.srcToOut(t, keep)); P.stop(); P.pos = a; P.start(b); };
+$('monoCancel').onclick = () => { monoDone(); draw(); };
+for (const [id, on] of [['monoColour', false], ['monoSet', true]]) $(id).onclick = () => { const part = sel; monoDone(); setMono(part, on); P.seek(Math.min(full(), D.srcToOut(part[0], keep) + 0.05)); };
+$('monoNone').onclick = () => change((s) => { s.mono = []; });
 onChoice('zoomMode', (v) => change((s) => { s.zoomMode = v; s.flips = []; }));
 onChoice('zoomStyle', (v) => change((s) => { s.zoomStyle = v; }));
 onSlide('amount', (s, v) => { s.amount = v; });
@@ -1314,6 +1338,7 @@ window.onBack = () => {
   if (solo) { songStop(); return true; }
   if (document.body.classList.contains('full')) { document.body.classList.remove('full'); return true; }
   if (own) { $('selCancel').click(); return true; }
+  if (greying) { $('monoCancel').click(); return true; }
   if (pick) { choosePick(null); return true; }
   if (tool) { openTab(null); return true; }
   return false;

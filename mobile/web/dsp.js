@@ -83,6 +83,21 @@ export function outToSrc(t, keep) {
   return keep.length ? keep[keep.length - 1][1] : 0;
 }
 
+/** A part that nearly reaches the start or the end of the edited video reaches it. */
+export function toEdges([a, b], keep, gap = 0.35) {
+  return [srcToOut(a, keep) < gap ? Math.min(a, keep[0][0]) : a, totalOf(keep) - srcToOut(b, keep) < gap ? Math.max(b, keep[keep.length - 1][1]) : b];
+}
+/** Adds a part to a list of parts [from, to]. Parts that end up less than gap seconds apart in the edited video become one. */
+export function addPart(parts, part, keep, gap = 0.35) {
+  const out = [];
+  part = toEdges(part, keep, gap);
+  for (const [a, b] of [...parts, part].sort((x, y) => x[0] - y[0])) {
+    const last = out[out.length - 1];
+    if (last && (a <= last[1] || srcToOut(a, keep) - srcToOut(last[1], keep) < gap)) last[1] = Math.max(last[1], b); else out.push([a, b]);
+  }
+  return out;
+}
+
 /** Position in the edited video for a moment of the original; a removed moment gives the next kept one. */
 export function srcToOut(t, keep) {
   let o = 0;

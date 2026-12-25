@@ -1,6 +1,6 @@
 # MobileReelStudio
 
-A separate Android app (Android 10 or newer): clean noise, steady shaky video, remove pauses, remove repeats, zoom on sentences, follow a script, show subtitles and punch words, choose the shape, add an opening effect, an end card and music, save to the gallery. Everything runs on the phone, and the app has no internet permission.
+A separate Android app (Android 10 or newer): clean noise, steady shaky video, make parts black and white, remove pauses, remove repeats, zoom on sentences, follow a script, show subtitles and punch words, choose the shape, add an opening effect, an end card and music, save to the gallery. Everything runs on the phone, and the app has no internet permission.
 
 - `web/`: the app's screens and logic. `picture.js` keeps the preview picture with the sound, `text.js` draws subtitles and punch words, `script.js` lines the script up with the voice, `dsp.js` is the sound analysis, `export.js` writes the MP4, `timeline.js` draws the timeline and handles touches on it, `app.js` is the screen.
 - `android/`: a small shell that shows those pages, opens the video picker and saves to the gallery.

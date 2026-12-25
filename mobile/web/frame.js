@@ -11,6 +11,9 @@ export const turning = (draw, turn) => (g, x, y, w, h) => {
   g.restore();
 };
 
+/** The filter for a frame: parts in black and white, and how bright the hook makes it. mono: [[from, to]] and t in the original video's seconds. */
+export const filterAt = (mono, t, bright = 1) => [mono.some(([a, b]) => t >= a && t < b) && 'grayscale(1) contrast(1.08)', bright !== 1 && `brightness(${bright})`].filter(Boolean).join(' ');
+
 export const ratioOf = (src, shape) => SHAPES[shape] || src.width / src.height;
 
 /** Picture position as parts of the frame: {x, y, w, h}. move (0 to 1) picks which side of the extra picture shows. */

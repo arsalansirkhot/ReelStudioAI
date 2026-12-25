@@ -18,6 +18,8 @@ for (const [a, b] of s) { near(a * 30, Math.round(a * 30), 1e-6); near(b * 30, M
 assert.equal(D.cutAudio(x, s).length, Math.round(D.totalOf(s) * R));
 near(D.srcToOut(D.outToSrc(2.5, s), s), 2.5, 1e-9); near(D.srcToOut(1.5, s), s[0][1], 1e-9);
 assert.deepEqual(D.subtract([[0, 10]], [[2, 3], [9, 12]]), [[0, 2], [3, 9]]);
+assert.deepEqual(D.addPart([[1, 2], [8, 9]], [2.2, 3], [[0, 10]]), [[1, 3], [8, 9]]); assert.deepEqual(D.addPart([], [1.2, 9.8], [[1, 10]]), [[1, 10]]); assert.deepEqual(D.addPart([[1, 2]], [6, 7], [[0, 2.1], [5.9, 10]]), [[1, 7]]);
+assert.equal(F.filterAt([[1, 2]], 1.5), 'grayscale(1) contrast(1.08)'); assert.equal(F.filterAt([[1, 2]], 2), '');
 assert.equal(D.sentenceSpans([[0, 3], [3.3, 5], [7, 10]]).length, 2);
 assert.equal(D.sentenceSpans([[0, 6], [6.3, 12], [12.5, 18]]).length, 3);
 const plan = [{ from: 1, to: 3, amount: 0.2 }];

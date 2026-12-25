@@ -5,7 +5,7 @@ import { drawText } from './text.js';
 import { steadied } from './steady.js';
 import { evenOut } from './music.js';
 import { brightAt, drawHook, drawOutro, hookLength } from './hook.js';
-import { drawBackdrop, outputSize, place, turned, turning } from './frame.js';
+import { drawBackdrop, filterAt, outputSize, place, turned, turning } from './frame.js';
 
 export async function openVideo(file) {
   const input = new MB.Input({ source: new MB.BlobSource(file), formats: MB.ALL_FORMATS });
@@ -171,9 +171,9 @@ export async function measureShake(src, ask, onProgress, signal) {
 }
 
 let layer;
-/** Draws only the person, enlarged by zoom {z, x, y}: the picture, kept where the cut-out nearest to moment t says so. draw(g) draws the picture
+/** Draws only the person, enlarged by zoom {z, x, y} and with the picture's filter: the picture, kept where the cut-out nearest to moment t says so. draw(g) draws the picture
  * and only(g, c) the cut-out c, at the same place. */
-export function drawPerson(ctx, w, h, masks, t, zoom, draw, only) {
+export function drawPerson(ctx, w, h, masks, t, zoom, filter, draw, only) {
   const near = masks.reduce((a, b) => (Math.abs(b.t - t) < Math.abs(a.t - t) ? b : a));
   layer ??= new OffscreenCanvas(1, 1);
   if (layer.width !== w || layer.height !== h) { layer.width = w; layer.height = h; }
@@ -181,7 +181,7 @@ export function drawPerson(ctx, w, h, masks, t, zoom, draw, only) {
   g.setTransform(1, 0, 0, 1, 0, 0); g.globalCompositeOperation = 'source-over'; g.clearRect(0, 0, w, h);
   g.imageSmoothingQuality = 'high';
   g.setTransform(zoom.z, 0, 0, zoom.z, zoom.x, zoom.y);
-  draw(g);
+  g.filter = filter || 'none'; draw(g); g.filter = 'none';
   g.globalCompositeOperation = 'destination-in';
   only(g, near.c);
   ctx.drawImage(layer, 0, 0);
@@ -190,7 +190,7 @@ export function drawPerson(ctx, w, h, masks, t, zoom, draw, only) {
 /** The cut-out was made from the picture as recorded, so it is steadied in the same way. c is already turned. */
 export const cutOutPainter = (c, steady, t, turn) => turning(steadied(turning((g, ...r) => g.drawImage(c, ...r), (4 - turn) % 4), steady, t), turn);
 
-export async function exportVideo({ src, sound, hook, outro, masks, steady, keep, plan, zoomStyle, focusY, short, shape, fill, move, turn, text, target, signal, onProgress }) {
+export async function exportVideo({ src, sound, hook, outro, masks, steady, mono, keep, plan, zoomStyle, focusY, short, shape, fill, move, turn, text, target, signal, onProgress }) {
   const { fps } = src, lay = await src.lay, view = turned(src, turn);
   const [w, h] = outputSize(view, short, shape, fill), at = place(view, shape, fill, move);
   const bare = at.w < 0.999 || at.h < 0.999;                               // the picture does not cover the frame
@@ -225,15 +225,15 @@ export async function exportVideo({ src, sound, hook, outro, masks, steady, keep
       const t = n / fps;
       if (t >= second) await addSound(second++);
       if (frame) {
-        const z = zoomAt(plan, t, zoomStyle), zoom = { z, x: w * (1 - z) * 0.5, y: h * (1 - z) * focusY }, bright = brightAt(hook, t);
+        const z = zoomAt(plan, t, zoomStyle), zoom = { z, x: w * (1 - z) * 0.5, y: h * (1 - z) * focusY }, filter = filterAt(mono, times[n], brightAt(hook, t)) || 'none';
         ctx.setTransform(z, 0, 0, z, zoom.x, zoom.y);
-        if (bright !== 1) ctx.filter = `brightness(${bright})`;
+        ctx.filter = filter;
         const paint = turning(steadied(painter(frame, lay), steady, frame.timestamp), turn), box = [at.x * w, at.y * h, at.w * w, at.h * h];
         if (bare) drawBackdrop(ctx, w, h, paint, view);
         paint(ctx, ...box);
         ctx.setTransform(1, 0, 0, 1, 0, 0);                                // the text stays still while the picture zooms
         ctx.filter = 'none';
-        drawHook(ctx, w, h, t, hook, masks?.length ? () => drawPerson(ctx, w, h, masks, frame.timestamp, zoom, (g) => paint(g, ...box), (g, c) => cutOutPainter(c, steady, frame.timestamp, turn)(g, ...box)) : null);
+        drawHook(ctx, w, h, t, hook, masks?.length ? () => drawPerson(ctx, w, h, masks, frame.timestamp, zoom, filter, (g) => paint(g, ...box), (g, c) => cutOutPainter(c, steady, frame.timestamp, turn)(g, ...box)) : null);
         if (hook?.style !== 'intro' || t >= hookLength(hook)) drawText(ctx, w, h, t, text);   // the intro has its own words
         frame.close();
       }
