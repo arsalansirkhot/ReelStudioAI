@@ -107,13 +107,20 @@
       <div class="choices" id="language" role="radiogroup" aria-label="Language you speak in this video">
         <button data-v="kokni">Kokni</button><button data-v="hindi">Hindi</button><button data-v="english">English</button>
       </div>
+      <div id="intoBox">
+        <h2>Write the subtitles in</h2>
+        <div class="choices" id="into" role="radiogroup" aria-label="Write the subtitles in">
+          <button data-v="same" id="intoSame">Kokni</button><button data-v="english">English</button>
+        </div>
+        <p class="note" id="intoNote"></p>
+      </div>
       <h2>Your script, if you have one</h2>
       <p class="note">The app writes down what you say, and uses your script for the spelling and for names.</p>
       <textarea id="scriptText" rows="4" aria-label="Your script" placeholder="Paste your script here, or leave this empty."></textarea>
       <button id="scriptOpen" class="wide">Open .txt file</button>
       <div id="packBox" hidden>
-        <h2>Set up transcribing, once</h2>
-        <p class="note" id="packNote">Transcribing happens on your phone and needs the speech pack: a 564 MB download that takes about 1 GB on the phone. Use Wi-Fi.</p>
+        <h2 id="packTitle"></h2>
+        <p class="note" id="packNote"></p>
         <div class="pair"><button id="packGet">1. Download it</button><button id="packOpen">2. Choose the file</button></div>
       </div>
       <button id="transcribe" class="main">Transcribe</button>

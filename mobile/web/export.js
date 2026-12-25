@@ -47,14 +47,57 @@ export async function thumbnails(src, onPicture, ready) {
     if (at > (times[times.length - 1] ?? -1)) times.push(at);
     if (!(await ready())) return;
   }
-  for await (const p of new MB.CanvasSink(src.video, { height: 160 }).canvasesAtTimestamps(times)) {
-    if (p) onPicture({ t: Math.max(0, p.timestamp), c: p.canvas });
+  const lay = await src.lay, h = 160, w = Math.round(h * src.width / src.height);
+  for await (const frame of new MB.VideoSampleSink(src.video).samplesAtTimestamps(times)) {
+    if (frame) {
+      const c = new OffscreenCanvas(w, h), g = c.getContext('2d', { alpha: false });
+      g.imageSmoothingQuality = 'high';
+      painter(frame, lay)(g, 0, 0, w, h);
+      onPicture({ t: Math.max(0, frame.timestamp), c });
+      frame.close();
+    }
     if (!(await ready())) return;
   }
 }
 
+/** Draws a decoded frame into a box, after a number of quarter turns. */
+const painter = (frame, lay) => turning((g, x, y, w, h) => {
+  if (!frame.flip) { const f = frame.toVideoFrame(); g.drawImage(f, x, y, w, h); f.close(); return; }
+  frame.setRotation(0); frame.draw(g, x, y, w, h);
+}, lay);
+/**
+ * How many quarter turns a decoded frame needs. The file says so, but some phones already turn the frames they decode
+ * and others do not. So a frame is compared with the same moment in the phone's own video player, which is always right.
+ */
+export async function layOf(src, url) {
+  const said = (await src.video.getRotation()) / 90, v = document.createElement('video'), N = 24;
+  const look = (draw) => {
+    const c = new OffscreenCanvas(N, N), g = c.getContext('2d', { willReadFrequently: true });
+    draw(g);
+    const d = g.getImageData(0, 0, N, N).data;
+    return Float32Array.from({ length: N * N }, (_, i) => d[4 * i] + d[4 * i + 1] + d[4 * i + 2]);
+  };
+  const event = (name) => new Promise((ok, no) => { v.addEventListener(name, ok, { once: true }); v.addEventListener('error', no, { once: true }); setTimeout(no, 5000); });
+  try {
+    v.muted = true; v.preload = 'auto'; v.src = url;
+    await event('loadeddata');
+    for (const part of [0.4, 0.7, 0.15]) {
+      const seeked = event('seeked');
+      v.currentTime = src.duration * part; await seeked;
+      const frame = await new MB.VideoSampleSink(src.video).getSample(v.currentTime);
+      if (!frame) continue;
+      const shown = look((g) => g.drawImage(v, 0, 0, N, N));
+      const off = [0, 1, 2, 3].map((k) => { const mine = look((g) => painter(frame, k)(g, 0, 0, N, N)); return mine.reduce((s, x, i) => s + Math.abs(x - shown[i]), 0) / mine.length; });
+      frame.close();
+      const order = [0, 1, 2, 3].sort((a, b) => off[a] - off[b]);
+      if (off[order[0]] < 0.5 * off[order[1]] && off[order[1]] > 12) return order[0];   // a clear answer, not a black or plain picture
+    }
+  } catch (e) { console.warn('The frames could not be compared', e); } finally { v.removeAttribute('src'); v.load(); }
+  return said;
+}
+
 export async function exportVideo({ src, pcm, keep, plan, zoomStyle, focusY, short, shape, fill, move, turn, text, target, signal, onProgress }) {
-  const { fps } = src, view = turned(src, turn);
+  const { fps } = src, lay = await src.lay, view = turned(src, turn);
   const [w, h] = outputSize(view, short, shape, fill), at = place(view, shape, fill, move);
   const bare = at.w < 0.999 || at.h < 0.999;                               // the picture does not cover the frame
   const bitrate = Math.round(Math.min(50e6, Math.max(3e6, w * h * fps * 0.19)));
@@ -89,7 +132,7 @@ export async function exportVideo({ src, pcm, keep, plan, zoomStyle, focusY, sho
       if (frame) {
         const z = zoomAt(plan, t, zoomStyle);
         ctx.setTransform(z, 0, 0, z, w * (1 - z) * 0.5, h * (1 - z) * focusY);
-        const paint = turning((g, ...r) => frame.draw(g, ...r), turn);
+        const paint = turning(painter(frame, lay), turn);
         if (bare) drawBackdrop(ctx, w, h, paint, view);
         paint(ctx, at.x * w, at.y * h, at.w * w, at.h * h);
         ctx.setTransform(1, 0, 0, 1, 0, 0);                                // the text stays still while the picture zooms

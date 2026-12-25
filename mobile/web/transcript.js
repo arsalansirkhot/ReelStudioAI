@@ -153,6 +153,40 @@ export function followScript(heard, script) {
   return { words, used: true };
 }
 
+/**
+ * words: everything that was heard, changed in place. takes: where each script line fits the sound (matchScript).
+ * A line replaces the words heard in its place when they sound like it.
+ */
+export function takeOver(words, takes, lines) {
+  for (const t of takes) {
+    if (t.part < 0.8) continue;
+    const inside = (w) => { const mid = (w.from + w.to) / 2; return mid > t.from - 0.05 && mid < t.to + 0.05; };
+    let from = words.findIndex(inside), to = words.findLastIndex(inside) + 1;
+    if (from < 0) continue;
+    const said = wordsOf(lines[t.line]), wanted = said.map(skeleton).join(''), like = (a, b) => alike(words.slice(a, b).map((w) => skeleton(w.text)).join(''), wanted);
+    let best = like(from, to);
+    for (const [a, b] of [[-1, 0], [1, 0], [0, 1], [0, -1]]) {              // the edges can be a word or two off
+      for (let n = 0; n < 2; n++) {
+        const x = from + a, y = to + b;
+        if (x < 0 || y > words.length || x >= y || like(x, y) <= best) break;
+        from = x; to = y; best = like(x, y);
+      }
+    }
+    const old = words.slice(from, to);
+    if (best < 0.55 || old.map((w) => w.text).join(' ') === said.join(' ')) continue;
+    const start = old[0].from, end = Math.max(old[old.length - 1].to, start + 0.05 * said.length), times = new Map(t.words.map(([k, a, b]) => [k, [a, b]]));
+    let at = start;
+    const fresh = said.map((text, k) => {
+      const [a, b] = times.get(k) || [at, at + 0.05], f = Math.min(end - 0.04, Math.max(at, k ? a : start)), e = Math.min(end, Math.max(f + 0.04, b));
+      at = e;
+      return { text, from: f, to: k === said.length - 1 ? end : e, script: true };
+    });
+    if (from && !words[from - 1].last) words[from - 1].last = true;
+    fresh[fresh.length - 1].last = true;
+    words.splice(from, to - from, ...fresh);
+  }
+}
+
 /** Puts a corrected line in place of a line. Words that stay keep their timing; new ones share the time in between. */
 export function retype(old, text) {
   const next = wordsOf(text), n = old.length, m = next.length, L = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
@@ -180,9 +214,16 @@ export function retype(old, text) {
   return { words, changed };
 }
 
-/** The engine can get stuck saying one thing over and over; that is not speech, so only the first one stays. */
+const PLAIN = new Set('and is of you that this for with was it have not my your they we what from by will if can so but there when all'.split(' '));
+/** Is this text English, and not Kokni or Hindi in English letters? */
+export function isEnglish(text) {
+  const words = text.toLowerCase().match(/[a-z']+/g) || [];
+  return words.length > 0 && words.filter((w) => PLAIN.has(w)).length / words.length > 0.12;
+}
+
+/** The engine can get stuck saying one thing over and over; that is not speech, so only the first one stays. Nor are notes like [Music]. */
 export function unstick(text) {
-  return text.replace(/(?<!\S)(\S+(?:\s+\S+){0,3}?)(?:\s+\1){3,}(?!\S)/gu, '$1');
+  return text.replace(/[[(*♪][^\])*♪]*[\])*♪]?/gu, ' ').replace(/(?<!\S)(\S+(?:\s+\S+){0,3}?)(?:\s+\1){3,}(?!\S)/gu, '$1');
 }
 
 /** pauses: [{at, length}], where pauses were cut out of the sound. How long was the silence before word k? */

@@ -41,14 +41,17 @@ public class MainActivity extends Activity {
     private static final int PICK_VIDEO = 1, PICK_PACK = 2;
     private WebView web;
     private ValueCallback<Uri[]> picker;
-    private Speech speech;
+    private Speech speech, english;
+    /** The pack the person is choosing a file for. */
+    private Speech choosing;
     /** The speech engine is used from this one thread only. */
     private final ExecutorService listener = Executors.newSingleThreadExecutor();
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        speech = new Speech(new File(getNoBackupFilesDir(), "speech"));
+        speech = choosing = new Speech(new File(getNoBackupFilesDir(), "speech"), false);
+        english = new Speech(new File(getNoBackupFilesDir(), "english"), true);
         web = new WebView(this);
         web.setBackgroundColor(0xff0b0b0c);
         WebSettings s = web.getSettings();
@@ -100,6 +103,10 @@ public class MainActivity extends Activity {
         picker = null;
     }
 
+    private Speech pack(boolean toEnglish) {
+        return toEnglish ? english : speech;
+    }
+
     /** Calls a function of the page with one object. */
     private void tell(final String function, final JSONObject what) {
         runOnUiThread(new Runnable() {
@@ -121,6 +128,7 @@ public class MainActivity extends Activity {
     }
 
     private void unpack(final Uri file) {
+        final Speech pack = choosing;
         tell("onPack", object("part", 0));
         listener.execute(new Runnable() {
             @Override
@@ -129,7 +137,7 @@ public class MainActivity extends Activity {
                     if (from == null) throw new IOException("the file could not be read");
                     final long size = Math.max(1, from.getLength());
                     try (InputStream in = from.createInputStream()) {
-                        speech.unpack(in, new Speech.Progress() {
+                        pack.unpack(in, new Speech.Progress() {
                             private int last;
 
                             @Override
@@ -299,17 +307,17 @@ public class MainActivity extends Activity {
             });
         }
 
-        /** Is the speech pack on this phone? */
+        /** Is the speech pack on this phone? There is a second one for subtitles in English. */
         @JavascriptInterface
-        public boolean packReady() {
-            return speech.ready();
+        public boolean packReady(boolean toEnglish) {
+            return pack(toEnglish).ready();
         }
 
         /** Opens the download in the phone's browser, because this app itself has no internet access. */
         @JavascriptInterface
-        public String packGet() {
+        public String packGet(boolean toEnglish) {
             try {
-                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(Speech.PACK)));
+                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(pack(toEnglish).pack)));
                 return null;
             } catch (ActivityNotFoundException e) {
                 return "no browser was found";
@@ -318,7 +326,8 @@ public class MainActivity extends Activity {
 
         /** Lets the person choose the downloaded file. The page hears about it through onPack. */
         @JavascriptInterface
-        public String packOpen() {
+        public String packOpen(boolean toEnglish) {
+            choosing = pack(toEnglish);
             try {
                 startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), PICK_PACK);
                 return null;
@@ -328,11 +337,11 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public void packRemove() {
+        public void packRemove(final boolean toEnglish) {
             listener.execute(new Runnable() {
                 @Override
                 public void run() {
-                    speech.remove();
+                    pack(toEnglish).remove();
                     tell("onPack", object("ready", false));
                 }
             });
@@ -340,15 +349,16 @@ public class MainActivity extends Activity {
 
         /** Writes down one piece of speech. The page gets the answer through onHeard. */
         @JavascriptInterface
-        public void hear(final int id, final String base64, final String languages) {
+        public void hear(final int id, final String base64, final String languages, final boolean toEnglish) {
             listener.execute(new Runnable() {
                 @Override
                 public void run() {
+                    Speech speech = pack(toEnglish);
                     try {
                         if (!speech.awake()) {
                             ActivityManager.MemoryInfo memory = new ActivityManager.MemoryInfo();
                             ((ActivityManager) getSystemService(ACTIVITY_SERVICE)).getMemoryInfo(memory);
-                            if (memory.availMem < 1700L << 20) throw new IOException("the phone is low on memory. Close other apps and try again");
+                            if (memory.availMem < (toEnglish ? 2600L : 1700L) << 20) throw new IOException("the phone is low on memory. Close other apps and try again");
                         }
                         String[] r = speech.hear(Base64.decode(base64, Base64.DEFAULT), languages);
                         tell("onHeard", object("id", id, "text", r[0], "lang", r[1]));
@@ -366,6 +376,7 @@ public class MainActivity extends Activity {
                 @Override
                 public void run() {
                     speech.close();
+                    english.close();
                 }
             });
         }
