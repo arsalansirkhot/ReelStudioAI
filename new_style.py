@@ -27,6 +27,8 @@ PORT = 47812
 REPO = "https://raw.githubusercontent.com/arsalansirkhot/ReelStudioAI/"
 PLACES = ("claude/project-thread-s0ilin", "main")  # as in the mobile app's laptop version: the newest is on the first until it is merged
 OLD, NEW = "Old style", "New style"
+MOBILE = HERE.parent / "MobileReelStudio on laptop"  # finished videos go here, with those of the mobile app's laptop version
+SAVED = MOBILE / "Final" if MOBILE.is_dir() else Path.home() / "Videos" / "Reel Studio AI"
 
 
 # ---------------------------------------------------------------- the editor's files
@@ -181,7 +183,7 @@ def on_laptop(text):
 
 def serve(old_port):
     phone = load_editor()
-    phone.PORT, phone.SAVED = PORT, Path.home() / "Videos" / "Reel Studio AI"
+    phone.PORT, phone.SAVED = PORT, SAVED
     one = threading.Lock()
 
     def alone(do):

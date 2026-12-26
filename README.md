@@ -14,7 +14,7 @@ A Windows app for editing Kokni and Hindi Reels: remove pauses, remove repeats, 
 4. The first start installs everything and can take 10 to 20 minutes. The app then opens in your browser.
 
 ## Old style and new style
-At the top of the app you choose how to edit. **Old style** is the step-by-step app with all templates. **New style** has the video, a timeline and tools on one screen, with one look for subtitles and punch words. It needs Chrome or Edge, and downloads its editor (43 MB) the first time. Finished videos go to `Videos\Reel Studio AI`. A video started in one style can't be continued in the other.
+At the top of the app you choose how to edit. **Old style** is the step-by-step app with all templates. **New style** has the video, a timeline and tools on one screen, with one look for subtitles and punch words. It needs Chrome or Edge, and downloads its editor (43 MB) the first time. Finished videos go to `Videos\Reel Studio AI`, or to `MobileReelStudio on laptop\Final` if that folder is next to the app's folder. A video started in one style can't be continued in the other.
 
 In the new style: Space plays and stops, the arrow keys or the mouse wheel move along the timeline, Ctrl + wheel stretches it, and Ctrl+Z undoes.
 
