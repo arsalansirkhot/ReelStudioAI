@@ -141,9 +141,31 @@ def switch(st):
 
 # ---------------------------------------------------------------- the program behind the new style
 def load_editor():
+    """The mobile app's laptop program. All its files go into FILES, whatever it keeps there, apart from the speech packs."""
     spec = importlib.util.spec_from_file_location("phone", EDITOR / "phone.py")
-    phone = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(phone)
+    phone, usual = importlib.util.module_from_spec(spec), os.environ.get("LOCALAPPDATA")
+    os.environ["LOCALAPPDATA"] = str(FILES)  # this is where the program puts its folder
+    try:
+        spec.loader.exec_module(phone)
+    finally:
+        if usual is None:
+            del os.environ["LOCALAPPDATA"]
+        else:
+            os.environ["LOCALAPPDATA"] = usual
+    phone.DATA.mkdir(parents=True, exist_ok=True)
+    for name in ("work.json", "settings.json"):  # from the first version of the new style
+        if (FILES / name).is_file() and not (phone.DATA / name).exists():
+            os.replace(FILES / name, phone.DATA / name)
+    # The laptop version of MobileReelStudio may have the speech packs already; they are large, so both use the same ones.
+    shared = Path(usual or Path.home() / ".local/share") / phone.DATA.name
+    for pack in phone.speech.values():
+        pack.dir = shared / pack.dir.name
+    try:
+        music = json.loads((shared / "settings.json").read_text("utf-8")).get("music")
+        if music and "music" not in phone.Settings.all():
+            phone.Settings.put("music", music)
+    except (OSError, ValueError):
+        pass
     return phone
 
 
@@ -159,20 +181,17 @@ def on_laptop(text):
 
 def serve(old_port):
     phone = load_editor()
-    # The speech packs stay where the laptop version of MobileReelStudio keeps them, so they are downloaded only once.
-    shared, phone.DATA = phone.DATA, FILES
-    shared.mkdir(parents=True, exist_ok=True)
     phone.PORT, phone.SAVED = PORT, Path.home() / "Videos" / "Reel Studio AI"
-    music = phone.Settings.all().get("music")
-    phone.Settings.file, phone.Phone.temp = FILES / "settings.json", FILES / "saving.mp4"
-    if music and "music" not in phone.Settings.all():
-        phone.Settings.put("music", music)
-    one, keep = threading.Lock(), phone.Phone.keep
+    one = threading.Lock()
 
-    def keep_alone(self, work):  # two tabs may write at the same moment
-        with one:
-            keep(self, work)
-    phone.Phone.keep = keep_alone
+    def alone(do):
+        def done(*args):  # two tabs may write the same file at the same moment
+            with one:
+                return do(*args)
+        return done
+    for name in ("keep", "keepCard"):
+        if hasattr(phone.Phone, name):
+            setattr(phone.Phone, name, alone(getattr(phone.Phone, name)))
 
     class Server(phone.Server):
         def do_GET(self):

@@ -2,7 +2,7 @@
    can be. wide.js adds #styles, #hint, the class "tall" (upright video) and aria-current. Narrow windows keep the phone's look. */
 .styles { width: 232px; margin: 0; border-radius: 14px; background: var(--panel); } .styles button { min-height: 36px; border-radius: 10px; font-size: 14px; }
 #editor .styles, #hint { display: none; }
-#start .styles { position: fixed; top: 12px; left: 24px; }
+#start { padding-top: 80px; } #start .styles { position: absolute; top: 12px; left: 24px; }
 @media (min-width: 1000px) and (min-aspect-ratio: 13/10) {
   #start { max-width: 520px; }
   #editor { padding: 0; column-gap: 0; grid-template: 60px minmax(0, 1fr) auto auto / 96px 400px minmax(0, 1fr); }
@@ -10,7 +10,7 @@
   header { display: flex; grid-area: 1 / 1 / 2 / 4; border-bottom: 1px solid var(--line); padding: 0 16px 0 24px; gap: 16px; }
   #close, #length, #save { margin: 0; }
   #close { order: 2; width: auto; padding: 0 16px; border-radius: 20px; min-height: 40px; background: var(--raised); }
-  #close::after { content: "Open another video"; } #close .i { display: none; }
+  #close::after { content: "Your projects"; } #close .i { display: none; }
   #length { order: 3; margin-left: auto; } #length small { display: inline; } #save { order: 4; min-width: 96px; }
   #editor .styles { display: flex; order: 1; }
   #bottom, .open #bottom { display: contents; }
