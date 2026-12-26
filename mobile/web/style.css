@@ -171,6 +171,33 @@ progress { width: 100%; height: 10px; accent-color: var(--ink); margin-bottom: 1
 .full header, .full #turns, .full #line, .full #bottom { display: none; }
 .full #stage { grid-row: 1 / 3; }
 
+/* The vlog's clips: under the timeline, or beside the picture when the phone lies sideways. The tools stay visible. */
+#peekNote { position: absolute; z-index: 4; top: 6px; left: 50%; transform: translateX(-50%); padding: 4px 10px; border-radius: 9px; background: #1c3450; color: #cfe5ff; font-size: 13px; font-weight: 600; white-space: nowrap; }
+#ends { position: absolute; z-index: 4; inset: 0; background: var(--ground); display: flex; justify-content: center; gap: 12px; }
+#ends figure { margin: 0; } #ends figcaption { height: 22px; font-size: 13px; color: var(--soft); text-align: center; } #ends canvas { display: block; border-radius: 10px; background: #000; }
+.bar { display: flex; align-items: center; gap: 8px; } .bar h2 { flex: 1; min-width: 0; margin: 0; font-size: 18px; } .bar h2 small { color: var(--soft); font-weight: 400; font-size: 14px; margin-left: 6px; }
+#shTabs { flex: 1; margin: 0; background: none; padding: 0; } #shTabs button { flex: none; min-height: 40px; padding: 0 14px; } #shAdd { background: var(--raised); }
+#shTiles { display: flex; gap: 10px; overflow-x: auto; scrollbar-width: none; margin: 8px -16px 0; padding: 0 16px; } #shTiles::-webkit-scrollbar { display: none; }
+@media (hover: hover) and (pointer: fine) { #shTiles { flex-wrap: wrap; } }   /* a mouse cannot swipe */
+button.tile { flex: 0 0 74px; position: relative; flex-direction: column; align-items: flex-start; gap: 3px; padding: 0; border-radius: 10px; background: none; font-size: 13px; font-weight: 600; line-height: 1.3; }
+.tile { touch-action: pan-x; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; cursor: grab; } .tile.gone { opacity: .35; }
+button.tile canvas { width: 74px; height: 88px; object-fit: cover; border-radius: 10px; background: var(--raised); pointer-events: none; }
+button.tile b { position: absolute; left: 5px; top: 65px; padding: 1px 6px; border-radius: 6px; background: rgb(11 11 12 / .8); font-size: 12px; font-weight: 600; }
+.used::after { content: ""; position: absolute; top: 5px; right: 5px; width: 20px; height: 20px; border-radius: 50%; background: #7db8ff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%230b1a2b' stroke-width='3.500' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12.500l4.500 4.500L19 7.500'/%3E%3C/svg%3E") center / 14px no-repeat; }
+#shHint { margin: 8px 0 0; } #shHint strong { color: var(--ink); } #shOrder { margin: 8px 0 0; }
+#trPic { width: 40px; height: 48px; object-fit: cover; border-radius: 8px; box-shadow: 0 0 0 2px #7db8ff; touch-action: none; margin: 2px; }
+.strip { width: 100%; height: 54px; display: block; touch-action: none; margin: 6px 0; }
+.four { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; } .four button { min-height: 44px; margin: 0; width: auto; padding: 0 8px; gap: 8px; } .four .i { width: 20px; height: 20px; }
+.five { display: flex; gap: 6px; margin-top: 10px; } .five button { flex: 1; min-width: 0; flex-direction: column; gap: 5px; min-height: 66px; padding: 0 2px; font-size: 12px; font-weight: 500; line-height: 1.2; border-radius: 14px; } .five [aria-pressed=true] { background: #1c3450; color: #cfe5ff; }
+#trim .note, #picked .note { margin: 8px 0 0; font-size: 13px; }
+#ghost { position: fixed; z-index: 7; left: -37px; top: -66px; width: 74px; height: 88px; object-fit: cover; border-radius: 12px; box-shadow: 0 0 0 3px #7db8ff, 0 10px 26px rgb(0 0 0 / .6); opacity: .9; pointer-events: none; }
+.home { --panel-height: clamp(190px, 31vh, 270px); }
+.home.rail #bottom { display: flex; flex-direction: column; } .home #sheetTop { display: none; } .home #turns { display: flex; }
+.home.rail #tools { order: 2; border-top: 1px solid var(--line); } .rail #tools [aria-current] { background: var(--raised); }
+.home.rail #sheet, .home.rail #pickBar { height: var(--panel-height); max-height: none; } .home.rail #panels { padding: 10px 16px; }
+
+@media (max-height: 720px) { .home #turns { flex-direction: row; } }
+
 /* Phone held sideways: video on top, timeline below it, tools on the right. */
 @media (min-aspect-ratio: 13/10) {
   #editor { max-width: none; grid-template: auto minmax(0, 1fr) auto auto / 124px minmax(0, 1fr) 124px auto; padding: 0 env(safe-area-inset-right) 0 env(safe-area-inset-left); }
@@ -194,5 +221,17 @@ progress { width: 100%; height: 10px; accent-color: var(--ink); margin-bottom: 1
   .typing #bottom { grid-area: 1 / 1 / 5 / 5; width: auto; }
   .full #close, .full #length, .full #save, .full #turns { display: none; }
   .full #stage { grid-row: 1 / 5; } .full #steps, .full #play { grid-row: 4; }
+  /* A vlog: its clips at the left, the picture in the middle, the tools at the right, and the timeline under all of it */
+  .rail #editor { grid-template: auto auto minmax(0, 1fr) auto auto / minmax(300px, 42%) minmax(0, 1fr) 152px auto; }
+  .home.rail #bottom { display: contents; }
+  .home.rail #sheet, .home.rail #pickBar { grid-area: 1 / 1 / 5 / 2; height: auto; min-height: 0; width: auto; background: var(--panel); border-radius: 0 0 18px 0; } .home.rail #panels { padding: 6px 12px; }
+  .home.rail #pickBar { display: flex; } .home.rail #pickBar[hidden] { display: none; } .home.rail #pickBar > div { flex-flow: row wrap; align-content: center; height: 100%; } .home.rail #pickBar button { min-height: 60px; }
+  .home.rail #tools { grid-area: 1 / 4 / 6 / 5; order: 0; width: 84px; border: 0; background: var(--panel); border-radius: 18px 0 0 18px; margin-left: 6px; }
+  .rail #stage { grid-area: 1 / 2 / 5 / 3; } .rail #close { grid-area: 1 / 3; } .rail #save { grid-area: 1 / 3; } .rail #length { display: none; }
+  .rail #time { grid-area: 2 / 3; justify-content: flex-end; padding: 0 10px 0 0; } .rail #turns { grid-area: 3 / 3; place-self: start end; }
+  .rail #steps { grid-area: 4 / 3; padding: 0 0 8px; } .rail #play { grid-area: 4 / 3; } .rail #line { grid-area: 5 / 1 / 6 / 4; }
+  .rail button.tile, .rail button.tile canvas { width: 66px; } .rail button.tile { flex-basis: 66px; } .rail button.tile canvas { height: 66px; } .rail button.tile b { top: 43px; }
+  .rail #trim .note { display: none; } .rail .strip { height: 44px; margin: 4px 0; } .rail #trPic { height: 36px; width: 32px; } .rail .four { gap: 6px; } .rail .five button { min-height: 58px; }
+  .full.rail #sheet, .full.rail #tools, .full.rail #pickBar { display: none; } .full.rail #stage { grid-area: 1 / 1 / 6 / 3; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }

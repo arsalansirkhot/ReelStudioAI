@@ -4,7 +4,11 @@ import { outToSrc, srcToOut, totalOf } from './dsp.js';
 import { turning } from './frame.js';
 
 const C = { ground: '#0b0b0c', soft: '#b3b1ad', sound: '#5cc4a8', band: '#15302a', gone: '#7a3a35', goneBand: '#241414', red: '#e5342b', sub: '#ece6d8', music: '#2f4c78', card: '#fdfdfd', subInk: '#2a2519', ink: '#f6f5f3', grip: '#77736c', over: '#1c3450', overInk: '#7db8ff', alone: '#5cc4a8' };
+const ICONS = {                                                            // at the left of a vlog's rows: on top, talking, sound, words
+  over: 'M8 4h13v10H8zM3 9v11h13', pic: 'M5 5h14v10h-8l-4 4v-4H5z', wave: 'M4 10v4h4l5 4V6L8 10zM16.5 9a4 4 0 0 1 0 6', sub: 'M3 5h18v14H3zM7 14h5M15 14h2M7 10.5h2M12 10.5h5', punch: 'M5 6V4h14v2M12 4v16M9 20h6', music: 'M10 17V6l10-2v11M4 17a3 3 0 1 0 6 0a3 3 0 1 0-6 0M14 15a3 3 0 1 0 6 0a3 3 0 1 0-6 0',
+};
 const GRIP = 16;                                                           // width of a handle, drawn outside its box
+const SIDE = 30;                                                           // room for the icons
 
 export class Timeline {
   /** data(): {lane, keep, plan, peaks, text, sel, pick, thumbs, turn, tail (seconds of end card), hook (seconds), song (name), mono (parts), vlog, and for a vlog top, alones (B-roll) and clips}. on: what to do when something is touched. */
@@ -116,7 +120,7 @@ export class Timeline {
     }
 
     // The hook, the end card and the music
-    if (d.vlog) this.broll(g, d, r);
+    if (d.vlog) { this.talkers(g, d, r); this.broll(g, d, r); }
     const label = (text, x, y, ink) => { g.fillStyle = ink; g.font = '600 12px Figtree, sans-serif'; g.textAlign = 'left'; g.fillText(text, x, y); };
     if (d.hook) {
       const b = this.x(d.hook), from = this.x(0);
@@ -146,6 +150,7 @@ export class Timeline {
         g.fillStyle = bg; g.beginPath(); g.roundRect(a + (on ? 0 : 1), y + (on ? 1 : 0), Math.max(2, b - a - (on ? 0 : 2)), tall - (on ? 2 : 0), on ? 2 : 7); g.fill();
         g.save(); g.clip(); g.fillStyle = ink; g.font = font; g.textAlign = 'left';
         g.fillText(it.text, Math.max(a, Math.min(0, b - 40)) + 8, y + tall / 2 + 1); g.restore();
+        if (kind === 'sub' && d.mark && it.from < d.mark[1] - 0.05 && it.to > d.mark[0] + 0.05) { g.strokeStyle = C.overInk; g.lineWidth = 3; g.beginPath(); g.roundRect(a + 1, y, Math.max(2, b - a - 2), tall, 7); g.stroke(); }
       }
     }
 
@@ -157,6 +162,10 @@ export class Timeline {
       g.roundRect(a - GRIP, y, b - a + 2 * GRIP, tall, 9); g.roundRect(a, y + 3, Math.max(0, b - a), tall - 6, 2); g.fill('evenodd');
       g.fillStyle = '#fff';
       for (const e of [a - GRIP / 2, b + GRIP / 2]) g.fillRect(e - 1.5, y + tall / 2 - 10, 3, 20);
+    }
+    if (d.vlog) {
+      g.fillStyle = C.ground; g.fillRect(0, 20, SIDE, h - 20); g.strokeStyle = C.soft; g.lineWidth = 2; g.lineJoin = 'round';
+      for (const [name, path] of Object.entries(ICONS)) if (r[name]) { g.save(); g.translate(7, r[name][0] + r[name][1] / 2 - 8); g.scale(2 / 3, 2 / 3); g.stroke(new Path2D(path)); g.restore(); }
     }
     g.fillStyle = '#fff'; g.beginPath(); g.roundRect(w / 2 - 1, 20, 2, h - 20, 1); g.fill();
   }
@@ -172,6 +181,17 @@ export class Timeline {
     }
     return out;
   }
+  /** The name of each talking clip on its pictures. */
+  talkers(g, d, r) {
+    const y = r.pic[0] + r.pic[1] - 18;
+    let o = 0, was = '';
+    g.font = '600 12px Figtree, sans-serif'; g.textAlign = 'left'; g.textBaseline = 'middle';
+    for (const [a, b] of d.keep) {
+      const name = this.nameOf(a), x = this.x(o), end = this.x(o + b - a), solo = d.alones.some((s) => Math.abs(s.from - o) < 1e-3), wide = g.measureText(name).width + 14;
+      if (name !== was && !solo && end > 0 && x < this.w) { g.fillStyle = 'rgb(11 11 12 / .8)'; g.beginPath(); g.roundRect(x + 3, y - 2, wide, 17, 6); g.fill(); g.fillStyle = '#fff'; g.fillText(name, x + 10, y + 7); }
+      was = solo ? '' : name; o += b - a;
+    }
+  }
   /** Blue: B-roll on top of the talking, in its own row. Green: B-roll on its own, in line with the talking. */
   broll(g, d, r) {
     const [oy, oh] = r.over, tall = r.wave[0] + r.wave[1] - r.pic[0];
@@ -179,7 +199,7 @@ export class Timeline {
     if (!d.top.length) {
       const a = Math.max(2, this.x(0)), b = Math.min(this.w - 2, this.x(totalOf(d.lane)));
       g.strokeStyle = C.over; g.lineWidth = 1.5; g.setLineDash([5, 4]); g.beginPath(); g.roundRect(a, oy + 1, Math.max(4, b - a), oh - 2, 7); g.stroke(); g.setLineDash([]);
-      if (b - a > 150) { g.fillStyle = C.overInk; g.font = '500 13px Figtree, sans-serif'; g.fillText('B-roll on top shows here', a + 10, oy + oh / 2 + 1); }
+      if (b - a > 150) { g.fillStyle = C.overInk; g.font = '500 13px Figtree, sans-serif'; g.fillText('Drag B-roll here, on top', a + 10, oy + oh / 2 + 1); }
     }
     for (const [kind, list, y, h] of [['over', d.top, oy, oh], ['alone', d.alones, r.pic[0], tall]]) for (const it of list) {
       const a = this.x(it.from), b = this.x(it.to), on = d.pick?.kind === kind && d.pick.id === it.id, ink = kind === 'over' ? C.overInk : C.alone;
@@ -192,6 +212,11 @@ export class Timeline {
       if (kind === 'over') { g.fillStyle = C.over; g.fillRect(a, y, b - a, h); if (d.thumbs.length) this.picture(g, d, it.src + 0.05, a + 3, y + 3, 22, h - 6, 22.75); }
       g.font = '600 12px Figtree, sans-serif';
       const text = kind === 'over' ? this.nameOf(it.src) : `${this.nameOf(it.src)}, alone`, x = kind === 'over' ? Math.max(a + 32, 8) : Math.max(a, 0) + 6;
+      if (kind === 'alone' && d.ghost === it.id) {                           // still under the finger
+        g.fillStyle = '#17372f'; g.fillRect(a, y, b - a, h); g.fillStyle = C.alone; g.fillText('Plays on its own', Math.max(a, 0) + 8, y + h / 2); g.restore();
+        g.strokeStyle = C.alone; g.lineWidth = 2; g.setLineDash([6, 4]); g.beginPath(); g.roundRect(a + 1.5, y + 1, Math.max(2, b - a - 3), h - 2, 6); g.stroke(); g.setLineDash([]);
+        continue;
+      }
       if (kind === 'alone') { g.fillStyle = C.ground; g.fillRect(x - 6, r.pic[0] + r.pic[1] - 18, g.measureText(text).width + 14, 18); }
       g.fillStyle = kind === 'over' ? '#fff' : ink; g.fillText(text, x + 1, kind === 'over' ? y + h / 2 + 1 : r.pic[0] + r.pic[1] - 8);
       g.restore();
@@ -262,7 +287,11 @@ export class Timeline {
     } else if (q.kind === 'handle') this.on.select(q.i, this.srcAt(x + q.off));
     else if (q.kind === 'text') {
       if (Math.abs(x - q.x) > 4 || (Math.abs(y - q.y) > 14 && this.rows().over)) q.moved = true;
-      if (q.moved) this.on.text(q.hit, (x - q.x) / this.pps, y < this.rows().pic[0] - 4 ? 'over' : 'alone');
+      if (!q.moved) return;
+      q.at ??= this.at;
+      const go = () => this.on.text(q.hit, (this.fingers.get(e.pointerId) - q.x) / this.pps + this.at - q.at, y < this.rows().pic[0] - 4 ? 'over' : 'alone');
+      go();
+      if (this.data().vlog && ['over', 'alone'].includes(q.hit.kind)) this.drift(() => (this.grip === q ? this.fingers.get(e.pointerId) : null), go);
     } else if (q.kind === 'slide') {
       if (!q.moved && Math.abs(x - q.x) > 7) { q.moved = true; clearTimeout(this.hold); }
       if (!q.moved) return;
@@ -291,6 +320,20 @@ export class Timeline {
       };
       if (Math.abs(v) > 0.2) this.fling = requestAnimationFrame(roll);
     }
+  }
+  /** Moves the timeline on while something is held at its left or right edge. where(): the finger, or null when it is gone. */
+  drift(where, go) {
+    if (this.drifting) return;
+    let then = performance.now();
+    const step = (now) => {
+      const x = where(), dt = Math.min(50, now - then) / 1000, edge = 46; then = now;
+      const push = x === null || x === undefined ? 0 : x < edge ? -Math.min(1, (edge - x) / edge) : x > this.w - edge ? Math.min(1, (x - this.w + edge) / edge) : 0;
+      if (!push) { this.drifting = 0; return; }
+      const at = Math.min(this.total, Math.max(0, this.at + push * dt * 260 / this.pps));
+      if (at !== this.at) { this.at = at; go(); this.draw(); }
+      this.drifting = requestAnimationFrame(step);
+    };
+    this.drifting = requestAnimationFrame(step);
   }
   slide(at) {
     const { lane } = this.data();

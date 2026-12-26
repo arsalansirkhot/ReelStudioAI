@@ -235,7 +235,7 @@ const P = {
     clearTimeout(this.again); this.again = 0;
     if (!this.parts.length) return toast('Everything is cut. Lower a setting or press Undo.');
     if (this.playing) this.stop();
-    songStop();
+    songStop(); hideEnds();
     this.ctx ??= new AudioContext({ sampleRate: D.RATE });
     this.ctx.resume(); this.waitFrom = 0;
     this.playing = true; showPlay(true);
@@ -275,9 +275,9 @@ const P = {
   },
   /** src: a moment of the original to look at while sliding, which may be one that is cut. */
   show(exact, src) {
-    if (this.ended && !exact) { if (picture.playing) picture.stop(); this.pair(false); } else if (exact) picture.still(src ?? Math.min(this.looks(), V.duration - 0.03)); else this.pair(picture.follow(this.shots, this.pos));
+    if (this.ended && !exact) { if (picture.playing) picture.stop(); this.pair(false); } else if (exact) picture.still(src ?? peeked() ?? Math.min(this.looks(), V.duration - 0.03)); else this.pair(picture.follow(this.shots, this.pos));
     if (picture.front !== steadyOf) drawSteady();                          // the two copies of the video changed places
-    const z = this.only || top.some((b) => this.pos >= b.from && this.pos < b.to) ? 1 : D.zoomAt(plan, this.pos, S.zoomStyle), pic = $('pic');
+    const z = this.only || peeked() !== undefined || top.some((b) => this.pos >= b.from && this.pos < b.to) ? 1 : D.zoomAt(plan, this.pos, S.zoomStyle), pic = $('pic');
     pic.style.transformOrigin = `50% ${S.focus}%`;
     pic.style.transform = z === 1 ? '' : `scale(${z})`;
     const t = performance.now();
@@ -287,7 +287,8 @@ const P = {
     showText(); showOver();
     if (!calm) return;
     this.lineAt = t;
-    $('now').textContent = clockText(this.pos);
+    if (trim) { if (this.only) trim.at = Math.min(trim.clip.to - 0.03, this.src()); drawTrim(); }
+    $('now').textContent = clockText(trim ? trim.at - trim.clip.from : this.pos);
     if (src === undefined && (this.playing || !sel)) here();
     line.draw();
   },
@@ -322,13 +323,16 @@ function soundtrack() {
 
 // ---------------------------------------------------------------- drawing
 const showPlay = (on) => { $('play').innerHTML = icon(on ? 'pause' : 'play'); $('play').setAttribute('aria-label', on ? 'Pause' : 'Play'); };
+let trim = null, sliding = null, carry = null, ends = null;                 // the vlog's clips: see the shelf
+/** The moment of a clip that is looked at instead of the edit, if there is one. */
+const peeked = () => carry?.src ?? trim?.at;
 let tool = null, pick = null;                                              // the open sheet, and the text chosen on the timeline
 const WHOLE = ['pauses', 'repeats'];                                       // these show the whole video, with the cut parts dark
 let whole = null;
 /** Puts the timeline where the player is. */
-const here = () => { if ((P.ended || V.clips) && !WHOLE.includes(tool)) line.at = P.pos; else line.center(P.src()); };
-const line = new Timeline($('line'), () => ({ lane: WHOLE.includes(tool) ? whole : keep, keep, plan, peaks: V && (sound()?.peaks || V.peaks), text, sel, pick, thumbs: V.thumbs, turn: S.turn, tail: outro && !WHOLE.includes(tool) ? outro.seconds : 0, hook: WHOLE.includes(tool) ? 0 : hookLength(hook), mono: S.mono, vlog: !!V?.clips && !WHOLE.includes(tool), top, alones, clips: V?.clips, song: S.music.id && !WHOLE.includes(tool) ? S.music.name : '' }), {
-  touch() { if (P.playing) { P.stop(); P.show(true); } },
+const here = () => { if (P.only && V.clips && !WHOLE.includes(tool)) return; if ((P.ended || V.clips) && !WHOLE.includes(tool)) line.at = P.pos; else line.center(P.src()); };
+const line = new Timeline($('line'), () => ({ lane: WHOLE.includes(tool) ? whole : keep, keep, plan, peaks: V && (sound()?.peaks || V.peaks), text, sel, pick, thumbs: V.thumbs, turn: S.turn, tail: outro && !WHOLE.includes(tool) ? outro.seconds : 0, hook: WHOLE.includes(tool) ? 0 : hookLength(hook), mono: S.mono, vlog: !!V?.clips && !WHOLE.includes(tool), ghost: carry?.id, mark: carry?.mark, top, alones, clips: V?.clips, song: S.music.id && !WHOLE.includes(tool) ? S.music.name : '' }), {
+  touch() { if (P.playing) { P.stop(); P.show(true); } if (trim) { trim = null; draw(); P.show(true); } },
   song() { openTab('music'); },
   tap: (src) => tool === 'repeats' && selectTalk(src),
   slide(src, at) {
@@ -350,7 +354,7 @@ const line = new Timeline($('line'), () => ({ lane: WHOLE.includes(tool) ? whole
     for (const [k, [a, b]] of Object.entries(shift(moving.list, id, part, by, D.totalOf(keep)))) S.times[k] = [D.outToSrc(a, keep), D.outToSrc(b - 1e-3, keep) + 1e-3];
     planText(); shown = ''; showText(); line.draw(); drawPick();
   },
-  textDone() { if (!moving) return; noteUndo(moving.before); moving = null; refresh(); },
+  textDone() { hideEnds(); if (!moving) return; noteUndo(moving.before); moving = null; if (V.clips && !WHOLE.includes(tool)) P.pos = Math.min(line.at, Math.max(0, full() - 0.02)); refresh(); },
 });
 let moving = null;
 const listOf = (kind) => (kind === 'sub' ? text.subs : kind === 'punch' ? text.punches : kind === 'over' ? top : alones);
@@ -358,27 +362,24 @@ const listOf = (kind) => (kind === 'sub' ? text.subs : kind === 'punch' ? text.p
 /** Chooses a text on the timeline: it gets handles, and its own buttons take the place of the tools. */
 function choosePick(p) {
   if (!p && !pick) return;
-  pick = p;
-  if (!p) $('toast').hidden = true;
-  if (p && tool && !(tool === 'punch' && p.kind === 'punch')) openTab(null);
-  draw();
   const clip = p && ['over', 'alone'].includes(p.kind);
-  if (clip && !remembered('movedClip')) { remember('movedClip', true); toast('Drag it to move it, also from the upper row to the lower one and back. Drag its white ends to change how long it shows.'); }
+  if (!p) $('toast').hidden = true;
+  if (clip) { if (tool !== 'clips') openTab('clips'); trim = null; } else if (p && tool && !(tool === 'punch' && p.kind === 'punch')) openTab(null, true);
+  if (p?.id !== pick?.id) sliding = null;
+  pick = p;
+  if (!p && !tool && V.clips) openTab('clips'); else draw();
   if (p && !clip && !remembered('movedText')) { remember('movedText', true); toast('Drag it to move it. Drag its white ends to change how long it stays.'); }
 }
 function drawPick() {
   if (pick && V.clips && ['over', 'alone'].includes(pick.kind)) pick.kind = S.over.some((b) => b.id === pick.id) ? 'over' : 'alone';   // it was moved from one to the other
   const it = pick && listOf(pick.kind).find((x) => x.id === pick.id);
   if (!it) pick = null;
-  const bar = pick && !tool;
-  $('pickBar').hidden = !bar; $('tools').hidden = !!tool || !!bar;
+  const bar = pick && !tool, home = tool === 'clips' || (bar && !!V.clips);
+  $('pickBar').hidden = !bar; $('tools').hidden = !home && (!!tool || !!bar);
   // The bars are equally high, so the timeline does not move away under the finger. The times go in the top line.
   $('length').replaceChildren(...(bar ? [`${(it.to - it.from).toFixed(1)} s`, small(` from ${clockText(it.from)}`)] : [minutes(full()), small(` was ${minutes(recorded())}`)]));
   if (!bar) return;
   $('pickEdit').hidden = pick.kind !== 'sub' || !S.script.heard; $('pickOff').hidden = pick.kind === 'sub'; $('pickUsual').disabled = !S.times[it.id];
-  const mine = brollOf(pick.id);
-  $('pickUsual').hidden = !!mine; for (const n of ['pickBest', 'pickLoud', 'pickSwap']) $(n).hidden = !mine;
-  if (mine) { $('pickLoud').lastChild.textContent = `Sound: ${mine.sound}`; $('pickSwap').lastChild.textContent = pick.kind === 'over' ? 'Play alone' : 'Put on top'; }
 }
 /** Shapes the preview exactly like the saved video. */
 function layoutFrame() {
@@ -409,7 +410,7 @@ function layoutFrame() {
 let shown = '', boxes = {};
 /** Draws the subtitles and punch words for this moment, only when they change. */
 function showText() {
-  const c = $('text'), ok = text && !P.only && !P.ended && !(hook?.style === 'intro' && P.pos < hook.seconds);   // the intro has its own words
+  const c = $('text'), ok = text && !P.only && peeked() === undefined && !P.ended && !(hook?.style === 'intro' && P.pos < hook.seconds);   // the intro has its own words
   const sub = ok && current(text.subs, P.pos), id = ok ? JSON.stringify([sub?.text, sub && text.hot && [text.hot, saidAt(sub, P.pos)], current(text.punches, P.pos), text.subAt, text.subSize, text.punchSize, c.width, c.height]) : '-';
   if (id === shown) return;
   shown = id;
@@ -471,7 +472,7 @@ let overlaid = '';
 /** Draws the hook and the end card over the picture, with the same functions as the saved video. */
 function showOver() {
   if (!V) return;
-  const c = $('over'), w = c.width, h = c.height, opening = !P.only && !P.ended && hook && P.pos < hookLength(hook), pic = $('pic');
+  const c = $('over'), w = c.width, h = c.height, opening = !P.only && peeked() === undefined && !P.ended && hook && P.pos < hookLength(hook), pic = $('pic');
   const filter = P.ended ? '' : filterAt(S.mono, P.looks(), opening ? brightAt(hook, P.pos) : 1);
   if (pic.style.filter !== filter) { pic.style.filter = filter; $('frame').classList.toggle('grey', !!filter); }
   if (!opening && !P.ended && !overlaid) return;
@@ -686,7 +687,7 @@ const choose = (id, v) => { for (const b of $(id).children) { b.setAttribute('ro
 /** Plays the earlier take and then the later one, as they were recorded. */
 function hear(...t) {                                                      // from, to, and a second from, to
   P.stop();
-  P.back = D.srcToOut(t[0], keep);
+  P.back = trim ? P.pos : D.srcToOut(t[0], keep);
   P.only = D.joinRanges([[t[0], t[1]], [t[2] ?? 0, t[3] ?? 0]].map(([a, b]) => { const [lo, hi] = bounds(a, b); return [Math.max(lo, a), Math.min(hi, b)]; }));
   if (V.clips) for (const p of P.only) p.free = !talkers().includes(clipAt(V.clips, p[0])); P.buf = null; P.pos = 0;
   P.start();
@@ -840,14 +841,14 @@ function draw() {
   drawMono();
   choose('ratio', S.shape); choose('fill', S.fill ? 1 : 0); $('move').value = S.move;
   $('fitting').hidden = S.shape === 'original'; $('moveRow').hidden = !S.fill;
-  drawBroll(); drawScript(); drawTextTabs(); drawEnds(); layoutFrame();
+  drawBroll(); drawShelf(); drawScript(); drawTextTabs(); drawEnds();
 
   choose('size', S.size);
   const [w, h] = outputSize(view(), S.size, S.shape, S.fill);
   $('exportNote').textContent = `${w} × ${h}, ${V.fps} frames per second, ${clockText(total)} long. Keep the app open while it saves.`;
   const done = { noise: S.clean, steady: S.steady.on, pauses: seen.has('pauses'), repeats: seen.has('repeats'), subs: S.subs && S.script.takes.length > 0, punch: S.chosen.length > 0, zoom: seen.has('zoom'), mono: S.mono.length > 0, hook: !!hook, outro: !!outro, music: !!S.music.id, broll: S.over.length + S.alone.length > 0 };
-  for (const b of $('tools').children) b.classList.toggle('done', done[b.dataset.tab]);
-  drawPick(); line.draw();
+  for (const b of $('tools').children) b.classList.toggle('done', !!done[b.dataset.tab]);
+  drawPick(); layoutFrame(); line.draw();
 }
 
 /** Moves the ends of a take and spreads its words over the new length. */
@@ -1127,7 +1128,7 @@ function letGo() {
 }
 /** Shows V in the editor, with its kept work if there is some. */
 async function begin(work) {
-  S = defaults(); song = null; songStop(); overlaid = 'old'; history = []; undone = []; seen.clear(); pick = null; whole = [[0, V.duration]]; line.pps = 62; line.at = 0;
+  S = defaults(); song = null; songStop(); overlaid = 'old'; history = []; undone = []; seen.clear(); pick = null; whole = [[0, V.duration]]; line.pps = V.clips ? 26 : 62; line.at = 0; trims.clear(); trim = sliding = carry = null;
   if (V.clips) S.clips = work?.S.clips || V.clips.map(({ id, talk }) => ({ id, talk }));
   S.subSize = usualSize(V);                               // the sample's size; tall videos need larger letters
   await Promise.all([...FONTS, ...HOOK_FONTS].map((f) => document.fonts.load(f, 'Aaअ'))); sel = null; keep = []; alones = []; top = []; stops = []; P.pos = 0; P.original = false;
@@ -1135,8 +1136,9 @@ async function begin(work) {
   $('start').hidden = $('clips').hidden = true; $('editor').hidden = false; $('done').hidden = true;
   $('find').hidden = true; P.whole = null;
   picture.open(V.url);
-  openTab(null);
+  openTab(null, true);
   refresh();
+  if (V.clips) openTab('clips');
   await V.lay;                                                             // before anything can be played, so it does not slow that down
   if (work) await putBack(work);
   V.ready = true; keepNow();
@@ -1590,20 +1592,26 @@ function stripView(old) {
 }
 const ENDS = 18;                                                           // the ends of the frame stand outside the part, so they never cover it
 function drawStrip(view = stripView()) {
-  const c = $('brStrip'), k = devicePixelRatio || 1, w = c.clientWidth, h = c.clientHeight, b = placing, clip = clipAt(V.clips, b.src), over = b.kind === 'over', off = b.len - b.most;
+  const c = $('brStrip'), w = c.clientWidth, b = placing, clip = clipAt(V.clips, b.src), over = b.kind === 'over', off = b.len - b.most;
   $('brLen').textContent = `${b.len.toFixed(1)} of ${clip.duration.toFixed(1)} s`;
   $('brPlace').disabled = clip.duration - b.len < 0.05; $('brPlace').value = clip.duration - b.len < 0.05 ? 0 : (b.src - clip.from) / (clip.duration - b.len);
   $('brWhat').textContent = !over ? 'Your talking stops here, the clip plays, then your talking goes on.' : off < -0.1 ? `This part is ${(-off).toFixed(1)} s shorter than your sentences, so you show again after it.` : off > 0.1 ? `This part goes on ${off.toFixed(1)} s after your sentences.` : 'This clip covers you while you go on talking.';
+  if (w) paintStrip(c, clip, view, b.src, b.len);
+}
+/** A clip as a row of pictures, with a white frame around the part. head: the moment that is seen. */
+function paintStrip(c, clip, view, src, len, head) {
+  const k = devicePixelRatio || 1, w = c.clientWidth, h = c.clientHeight;
   if (!w) return;
   c.width = Math.round(w * k); c.height = Math.round(h * k);
   const g = c.getContext('2d'), cell = h * 0.7, wide = w - 2 * ENDS, x = (t) => ENDS + (t - view.from) / view.span * wide;
   g.scale(k, k); g.save(); g.beginPath(); g.roundRect(ENDS, 4, wide, h - 8, 6); g.clip(); g.fillStyle = '#26262a'; g.fillRect(0, 0, w, h);
   const mine = V.thumbs.filter((t) => clipAt(V.clips, t.t) === clip);
   for (let i = 0; i * cell < wide; i++) line.picture(g, { thumbs: mine.length ? mine : [{ t: 0, c: clip.picture }], turn: S.turn }, view.from + (i + 0.5) * cell / wide * view.span, ENDS + i * cell, 4, cell, h - 8, cell + 0.75);
-  const a = x(b.src), e = x(b.src + b.len);
+  const a = x(src), e = x(src + len);
   g.fillStyle = 'rgb(11 11 12 / .7)'; g.fillRect(0, 0, a, h); g.fillRect(e, 0, w - e, h); g.restore();
   g.fillStyle = '#fff'; g.beginPath(); g.roundRect(a - ENDS, 0, e - a + 2 * ENDS, h, 9); g.rect(a, 4, e - a, h - 8); g.fill('evenodd');
   g.fillStyle = '#55555c'; for (const m of [a - ENDS / 2, e + ENDS / 2]) { g.beginPath(); g.roundRect(m - 1.5, h / 2 - 10, 3, 20, 1.5); g.fill(); }
+  if (head !== undefined) { g.fillStyle = '#7db8ff'; g.fillRect(Math.min(w - ENDS, Math.max(ENDS, x(head))) - 1.5, 0, 3, h); }
 }
 {
   const c = $('brStrip');
@@ -1663,7 +1671,7 @@ function dropBroll(id) { P.stop(); pick = null; change((s) => { s.over = s.over.
 function moveBroll({ kind, id, part }, by, row) {
   if (!moving) {
     const list = sayings();
-    moving = { before: structuredClone(S), list: listOf(kind).map((x) => ({ ...x })), total: D.totalOf(keep), talk, alones, gaps: [...list, null].map((_, i) => gapAt(list, i)) };
+    moving = { before: structuredClone(S), list: listOf(kind).map((x) => ({ ...x })), total: D.totalOf(keep), talk, alones, gaps: [...list, null].map((_, i) => gapAt(list, i)), starts: list.map((x) => x.from) };
   }
   const m = moving, it = m.list.find((x) => x.id === id), clip = clipAt(V.clips, it.src), len = it.to - it.from, whole = D.totalOf(m.talk), clamp = (v, a, b) => Math.max(a, Math.min(b, v));
   S.over = structuredClone(m.before.over); S.alone = structuredClone(m.before.alone);
@@ -1679,20 +1687,286 @@ function moveBroll({ kind, id, part }, by, row) {
     } else S.alone.push(b);
   } else if (kind === 'alone') {
     if (part === 'move') b.at = gap(it.from + by);
-    else if (part === 'from') { const d = clamp(by, clip.from - b.src, b.len - 0.3); b.src += d; b.len -= d; picture.still(b.src + 0.02); }
-    else { b.len = clamp(b.len + by, 0.3, clip.to - b.src); picture.still(b.src + b.len - 0.05); }
+    else {
+      if (part === 'from') { const d = clamp(by, clip.from - b.src, b.len - 0.3); b.src += d; b.len -= d; } else b.len = clamp(b.len + by, 0.3, clip.to - b.src);
+      showEnds(b.src, b.len, part);
+    }
   } else {
     let from = it.from, { to } = it;
-    if (part === 'move') { from = clamp(it.from + by, prev?.to ?? 0, Math.max(prev?.to ?? 0, (next?.from ?? m.total) - len)); to = from + len; }
-    else if (part === 'from') { from = clamp(it.from + by, Math.max(prev?.to ?? 0, it.from - (it.src - clip.from)), it.to - 0.3); b.src = it.src + from - it.from; picture.still(b.src + 0.02); }
-    else { to = clamp(it.to + by, it.from + 0.3, Math.min(next?.from ?? m.total, it.from + clip.to - it.src)); picture.still(it.src + to - it.from - 0.05); }
+    const near = (t) => m.starts.reduce((best, s) => (Math.abs(s - t) < Math.abs(best - t) ? s : best), Infinity), stick = (t) => (Math.abs(near(t) - t) * line.pps < 9 ? near(t) : t);   // it sticks to where a sentence starts
+    if (part === 'move') { from = clamp(stick(it.from + by), prev?.to ?? 0, Math.max(prev?.to ?? 0, (next?.from ?? m.total) - len)); to = from + len; }
+    else if (part === 'from') { from = clamp(stick(it.from + by), Math.max(prev?.to ?? 0, it.from - (it.src - clip.from)), it.to - 0.3); b.src = it.src + from - it.from; }
+    else { to = clamp(stick(it.to + by), it.from + 0.3, Math.min(next?.from ?? m.total, it.from + clip.to - it.src)); }
+    if (part !== 'move') showEnds(b.src, to - from, part);
     b.a = talkTime(from, m.talk, m.alones); b.b = talkTime(to, m.talk, m.alones, true);
   }
   placeBroll(); planText(); shown = ''; showText(); line.draw(); drawPick();
 }
-$('pickBest').onclick = () => { const { id } = pick; pick = null; editBroll(id); };
 $('pickLoud').onclick = () => change((s) => { const b = [...s.over, ...s.alone].find((x) => x.id === pick.id), all = ['off', 'soft', 'full']; b.sound = all[(all.indexOf(b.sound) + 1) % 3]; });
 $('pickSwap').onclick = () => { const { kind, id } = pick; moveBroll({ kind, id, part: 'move' }, 0, kind === 'over' ? 'alone' : 'over'); noteUndo(moving.before); moving = null; refresh(); };
+
+// ---------------------------------------------------------------- the vlog: the shelf of clips under the timeline
+// trim: the clip being trimmed before it is placed, {clip, src, len, at}; at is the moment that is seen. sliding: the part while it
+// moves inside its clip, {src, len}. carry: a clip under the finger on its way to the timeline. trims: the part chosen of each clip.
+const trims = new Map();
+let shelfKind = 'broll';                                                      // the kind of clips on the shelf
+const BEGIN = 10;                                                          // seconds of a clip that has not been trimmed
+const partOfClip = (c) => trims.get(c.id) || { src: c.from, len: Math.min(BEGIN, c.duration) };
+const usedClips = () => new Set([...S.over, ...S.alone].map((b) => clipAt(V.clips, b.src).id));
+/** The clips and tools at the bottom, or beside the picture when the phone lies sideways. On a wide desktop window New style has its own places. */
+function drawHomeBar() {
+  const home = !!V?.clips && (tool === 'clips' || (!tool && !!pick)), own = $('hint') && matchMedia('(min-width: 1000px) and (min-aspect-ratio: 13/10)').matches;
+  document.body.classList.toggle('home', home); document.body.classList.toggle('rail', home && !own);
+  const b = $('tools').querySelector('[data-tab=clips]');
+  if (!$('hint')) b.toggleAttribute('aria-current', home);
+}
+function drawShelf() {
+  drawHomeBar();
+  if (tool !== 'clips' || carry) return;
+  const mine = pick && brollOf(pick.id);
+  $('shelf').hidden = !!trim || !!mine; $('trim').hidden = !trim; $('picked').hidden = !mine || !!trim;
+  $('peekNote').hidden = !trim;
+  if (trim) return drawTrim();
+  if (mine) return drawPicked(mine);
+  const of = (talk) => S.clips.filter((o) => o.talk === talk).map((o) => V.clips.find((c) => c.id === o.id)), used = usedClips(), talk = shelfKind === 'talk', list = of(talk);
+  for (const b of $('shTabs').children) b.textContent = `${b.dataset.v === 'talk' ? 'Talking' : 'B-roll'} ${of(b.dataset.v === 'talk').length}`;
+  choose('shTabs', shelfKind);
+  const at = $('shTiles').scrollLeft;
+  $('shTiles').replaceChildren(...list.map((c) => {
+    const b = document.createElement('button'), pic = tilePicture(c), long = document.createElement('b'), name = document.createElement('span');
+    b.className = 'tile'; long.textContent = minutes(c.duration); name.textContent = `Clip ${numberOf(c)}`;
+    b.append(pic, long, name);
+    if (!talk && used.has(c.id)) { b.classList.add('used'); b.setAttribute('aria-label', `Clip ${numberOf(c)}, ${minutes(c.duration)}, used`); }
+    b.onclick = () => { if (!talk) openTrim(c); else { const i = keep.findIndex(([a]) => clipAt(V.clips, a) === c); if (i < 0) toast('Everything in this clip is cut.'); else P.seek(D.totalOf(keep.slice(0, i)) + 0.02); } };
+    if (!talk) carried(b, () => c);
+    return b;
+  }));
+  $('shTiles').scrollLeft = at;
+  $('shOrder').hidden = !talk;
+  $('shHint').textContent = !list.length ? (talk ? 'No talking clips. Press + to add some.' : 'No B-roll yet. Press + to add clips.') : talk ? 'They play in this order. Tap a clip to go there.' : 'Hold a clip, then drag it to the timeline. Tap it to trim it first.';
+}
+function tilePicture(c) { const p = document.createElement('canvas'); p.width = c.picture.width; p.height = c.picture.height; p.getContext('2d').drawImage(c.picture, 0, 0); return p; }
+$('shTabs').onclick = (e) => { const b = e.target.closest('button'); if (b) { shelfKind = b.dataset.v; $('shTiles').scrollLeft = 0; draw(); } };
+$('shAdd').onclick = () => { openBoard(); askClips(); };
+$('shOrder').onclick = openBoard;
+
+// ---- trimming a clip before it is placed
+function openTrim(c) {
+  P.stop();
+  const p = partOfClip(c);
+  trim = { clip: c, ...p, at: p.src + 0.02 };
+  const pic = $('trPic'); pic.width = c.picture.width; pic.height = c.picture.height; pic.getContext('2d').drawImage(c.picture, 0, 0);
+  draw(); P.show(true);
+}
+function drawTrim() {
+  const { clip, src, len, at } = trim;
+  $('trName').textContent = `Clip ${numberOf(clip)}`; $('trLen').textContent = `${len.toFixed(1)} of ${clip.duration.toFixed(1)} s`;
+  $('peekNote').textContent = `Clip ${numberOf(clip)}, ${clockText(at - clip.from)}`;
+  $('trAlone').disabled = false; $('trTop').disabled = D.totalOf(talk) < 0.5;
+  paintStrip($('trStrip'), clip, { from: clip.from, span: clip.duration }, src, len, at);
+}
+/** Keeps the part inside the clip and at least half a second long. */
+function setTrim(src, end) {
+  const { clip } = trim, least = Math.min(0.5, clip.duration);
+  trim.src = Math.max(clip.from, Math.min(src, clip.to - least)); trim.len = Math.max(least, Math.min(clip.to, end) - trim.src);
+  trims.set(clip.id, { src: trim.src, len: trim.len });
+}
+$('trStart').onclick = () => { const end = trim.src + trim.len; setTrim(trim.at, trim.at > end - 0.5 ? trim.clip.to : end); drawTrim(); };
+$('trEnd').onclick = () => { const { at } = trim; if (P.playing) P.stop(); setTrim(at < trim.src + 0.5 ? trim.clip.from : trim.src, at); trim.at = at; drawTrim(); P.show(true); };
+$('trClose').onclick = () => { P.stop(); trim = null; draw(); P.show(true); };
+/** Puts the part at the white line. */
+function putTrim(row) {
+  const { clip } = trim;
+  P.stop(); trim = null;
+  carry = { clip, ...partOfClip(clip), id: newBroll(), m: ground() };
+  const near = carry.m.list.find((s) => Math.abs(s.from - P.pos) * line.pps < 12);
+  layCarry(near ? near.from : Math.max(0, P.pos), row, true); drop();
+}
+$('trTop').onclick = () => putTrim('over'); $('trAlone').onclick = () => putTrim('alone');
+{
+  const c = $('trStrip');
+  let hold = null;
+  c.onpointerdown = (e) => {
+    const r = c.getBoundingClientRect(), per = trim.clip.duration / (r.width - 2 * ENDS), at = e.clientX - r.left, a = ENDS + (trim.src - trim.clip.from) / per, z = a + trim.len / per;
+    c.setPointerCapture(e.pointerId); P.stop();
+    hold = { x: e.clientX, src: trim.src, end: trim.src + trim.len, per, left: r.left, part: at < a + 5 && at > a - ENDS - 14 ? 'from' : at > z - 5 && at < z + ENDS + 14 ? 'to' : 'look' };
+    c.onpointermove(e);
+  };
+  c.onpointermove = (e) => {
+    if (!hold || !trim) return;
+    const by = (e.clientX - hold.x) * hold.per, { clip } = trim, { part, src, end } = hold;
+    if (part === 'from') { setTrim(Math.min(src + by, end - 0.5), end); trim.at = trim.src + 0.02; }
+    else if (part === 'to') { setTrim(src, Math.max(end + by, src + 0.5)); trim.at = trim.src + trim.len - 0.05; }
+    else trim.at = Math.max(clip.from, Math.min(clip.to - 0.05, clip.from + (e.clientX - hold.left - ENDS) * hold.per));
+    drawTrim(); $('now').textContent = clockText(trim.at - clip.from); picture.still(trim.at);
+  };
+  c.onpointerup = c.onpointercancel = () => { hold = null; };
+  new ResizeObserver(() => { if (trim) drawTrim(); }).observe(c);
+}
+
+// ---- dragging a clip to the timeline
+/** What the timeline looks like before the clip lies on it. */
+function ground() {
+  placeBroll();
+  const list = sayings();
+  return { before: structuredClone(S), list, keep, talk, top, alones, whole: D.totalOf(talk), total: D.totalOf(keep), gaps: [...list, null].map((_, i) => gapAt(list, i)) };
+}
+/** Lays the carried clip at moment t of the vlog as it was. exact: not at the start of the sentence but right there. */
+function layCarry(t, row, exact) {
+  const { m, id, src, len, clip } = carry;
+  if (m.whole < 0.5) row = 'alone';
+  let it, key, mark = null, says = '';
+  if (row === 'over') {
+    const at = Math.max(0, Math.min(t, m.total - (exact ? 0.3 : Math.min(len, 1.5)))), s = m.list.findLast((x) => x.from <= at + 0.01) || m.list[0];
+    // To where the sentence under the finger starts. When that is far away, or the words are not known, right under the finger.
+    const far = (x) => Math.abs(x.from - at) * line.pps, close = m.list.reduce((best, x) => (!best || far(x) < far(best) ? x : best), null);
+    let from = exact || !s ? at : s.text && far(s) < 130 ? s.from : far(close) < 24 ? close.from : at;
+    const under = m.top.find((x) => x.from <= from + 0.05 && x.to > from + 0.05);
+    if (!exact && under && at >= under.to) from = under.to;                // there is B-roll already: right after it
+    const next = m.top.find((x) => x.from > from + 0.3), room = Math.min(m.whole, next?.from ?? Infinity, from + len);
+    it = { id, src, a: talkTime(from, m.talk, m.alones), b: talkTime(next && next.from < from + len ? next.from : Math.max(room, from + 0.3), m.talk, m.alones, true), sound: 'soft' };
+    if (it.b - it.a < 0.05) it.b = it.a + 0.3;
+    key = `over ${from}`; mark = s && from < s.to ? [s.from, s.to] : null; says = mark && from === s.from ? s.text : '';
+  } else {
+    const talked = Math.max(0, Math.min(m.whole, t - m.alones.reduce((n, s) => n + Math.max(0, Math.min(t, s.to) - s.from), 0)));
+    const far = (x) => Math.abs((x === null ? m.whole : D.srcToOut(x, m.talk)) - talked), at = m.gaps.reduce((best, g) => (far(g) < far(best) ? g : best));
+    it = { id, src, len, at, sound: 'full' }; key = `alone ${at}`;
+  }
+  if (key === carry.key) return;
+  Object.assign(carry, { key, kind: row === 'over' ? 'over' : 'alone', mark });
+  S.over = structuredClone(m.before.over); S.alone = structuredClone(m.before.alone); placeBroll();
+  if (row === 'over') { makeRoom(S, id, it.a, it.b); S.over.push(it); } else S.alone.push(it);
+  placeBroll(); planText(); line.draw();
+  $('peekNote').hidden = false; $('peekNote').textContent = row === 'over' ? 'On top' : 'On its own';
+  $('shHint').replaceChildren(...(row !== 'over' ? ['Your talking stops, this plays on its own, then your talking goes on. Let go to put it there.'] : says ? ['It starts with ', Object.assign(document.createElement('strong'), { textContent: says }), '. Let go to put it there.'] : ['It lies on top of your talking. Let go to put it there.']));
+}
+/** Takes it off the timeline again, while it is still under the finger. */
+function liftCarry() {
+  if (!carry.key) return;
+  S.over = structuredClone(carry.m.before.over); S.alone = structuredClone(carry.m.before.alone);
+  Object.assign(carry, { key: null, mark: null }); $('peekNote').hidden = true;
+  placeBroll(); planText(); line.draw(); $('shHint').textContent = 'Drag it to the timeline.';
+}
+/** The finger lets go. */
+function drop() {
+  const { m, id, key, kind } = carry;
+  if (!key) liftCarry();
+  carry = null; $('peekNote').hidden = true;
+  if (!key) { draw(); P.show(true); return; }
+  noteUndo(m.before); trim = null; refresh();
+  const it = listOf(kind).find((x) => x.id === id);
+  if (!it) { draw(); P.show(true); return toast('There is no room for it here.'); }
+  choosePick({ kind, id }); P.seek(it.from + 0.02);
+}
+/** Lets a small picture of a clip be dragged: hold it for a moment, or pull it straight up or down. The list still slides sideways. */
+function carried(el, clipOf) {
+  let hold = null;
+  const begin = () => {
+    clearTimeout(hold.wait); P.stop(); hideEnds();
+    const clip = clipOf(), ghost = tilePicture(clip);
+    carry = { clip, ...partOfClip(clip), id: newBroll(), m: ground() };
+    ghost.id = 'ghost'; document.body.append(ghost); el.classList.add('gone'); hold.ghost = ghost;
+    if (trim) { $('trim').hidden = true; $('shelf').hidden = false; trim = null; }
+    $('shHint').textContent = 'Drag it to the timeline.'; $('shOrder').hidden = true;
+    follow(); P.show(true);
+  };
+  const follow = () => {
+    const { x, y } = hold, r = $('line').getBoundingClientRect(), rows = line.rows(), h = y - r.top;
+    hold.ghost.style.transform = `translate(${x}px, ${y}px)`;
+    if (x < r.left || x > r.right || h < -24 || h > rows.wave[0] + rows.wave[1] + 34) return liftCarry();
+    const lay = () => { if (carry && hold) layCarry(line.at + (hold.x - r.left - line.w / 2) / line.pps, h < rows.pic[0] - 3 ? 'over' : 'alone'); };
+    lay(); line.drift(() => (carry && hold && carry.key ? hold.x - r.left : null), lay);
+  };
+  const end = (ok) => {
+    if (!hold) return;
+    const { ghost, wait } = hold; hold = null; clearTimeout(wait); el.classList.remove('gone');
+    if (!ghost) return;
+    ghost.remove(); el.dataset.held = '1'; setTimeout(() => delete el.dataset.held, 80);
+    if (!ok) liftCarry();
+    drop();
+  };
+  el.onpointerdown = (e) => { if (!e.isPrimary || hold || carry) return; el.setPointerCapture(e.pointerId); hold = { x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY }; hold.wait = setTimeout(() => hold && begin(), 260); };
+  el.onpointermove = (e) => {
+    if (!hold) return;
+    hold.x = e.clientX; hold.y = e.clientY;
+    if (hold.ghost) return follow();
+    const dx = Math.abs(hold.x - hold.x0), dy = Math.abs(hold.y - hold.y0);
+    if (dy > 9 || (e.pointerType === 'mouse' && dx > 6)) begin(); else if (dx > 9) clearTimeout(hold.wait);
+  };
+  el.onpointerup = () => end(true); el.onpointercancel = () => end(false);
+  el.oncontextmenu = (e) => e.preventDefault();
+  el.addEventListener('touchmove', (e) => { if (hold?.ghost && e.cancelable) e.preventDefault(); }, { passive: false });   // or the list would slide away under it
+  el.addEventListener('click', (e) => { if (el.dataset.held) { e.stopImmediatePropagation(); e.preventDefault(); } }, true);
+}
+carried($('trPic'), () => trim.clip);
+
+// ---- the B-roll chosen on the timeline
+/** How long it is seen, without the places where other B-roll plays on its own. */
+const seenLength = (b) => [...top, ...alones].filter((x) => x.id === b.id).reduce((n, x) => n + x.to - x.from, 0);
+function drawPicked(b) {
+  const clip = clipAt(V.clips, b.src), over = S.over.includes(b), len = seenLength(b);
+  $('pkName').textContent = `Clip ${numberOf(clip)}`; $('pkLen').textContent = `${len.toFixed(1)} of ${clip.duration.toFixed(1)} s`;
+  $('pickLoud').lastChild.textContent = `Sound: ${b.sound}`; $('pickSwap').lastChild.textContent = over ? 'Play alone' : 'Put on top';
+  $('pickSlide').lastChild.textContent = sliding ? 'Slide done' : 'Slide inside'; $('pickSlide').setAttribute('aria-pressed', String(!!sliding));
+  $('pkStrip').hidden = !sliding;
+  $('pkNote').textContent = sliding ? 'Drag the white frame to show another part. The length stays.' : 'Drag it to move it, or drag a white end to trim it. Split cuts it at the white line.';
+  if (sliding) paintStrip($('pkStrip'), clip, { from: clip.from, span: clip.duration }, sliding.src, sliding.len);
+}
+$('pickedDone').onclick = () => choosePick(null);
+$('pickDrop').onclick = () => dropBroll(pick.id);
+$('pickSlide').onclick = () => { const b = brollOf(pick.id); P.stop(); hideEnds(); sliding = sliding ? null : { src: b.src, len: seenLength(b) }; draw(); P.show(true); };
+$('pickSplit').onclick = () => {
+  const { id } = pick, t = P.pos, over = S.over.some((b) => b.id === id), it = [...top, ...alones].find((x) => x.id === id && t > x.from + 0.25 && t < x.to - 0.25), fresh = newBroll();
+  if (!it) return toast('Slide the timeline until the white line is over this clip, then tap Split.');
+  P.stop();
+  const src = it.src + t - it.from, at = talkTime(t, talk, alones), end = talkTime(t, talk, alones, true);
+  change((s) => {
+    const list = over ? s.over : s.alone, i = list.findIndex((b) => b.id === id), b = list[i];
+    if (over) { list.push({ ...b, id: fresh, src, a: at }); b.b = end; } else { const len = src - b.src; list.splice(i + 1, 0, { ...b, id: fresh, src, len: b.len - len }); b.len = len; }
+  });
+  choosePick({ kind: over ? 'over' : 'alone', id: fresh });
+};
+{
+  const c = $('pkStrip');
+  let hold = null;
+  c.onpointerdown = (e) => { c.setPointerCapture(e.pointerId); P.stop(); hold = { x: e.clientX, src: sliding.src }; };
+  c.onpointermove = (e) => {
+    if (!hold || !sliding) return;
+    const clip = clipAt(V.clips, hold.src), per = clip.duration / (c.clientWidth - 2 * ENDS);
+    sliding.src = Math.max(clip.from, Math.min(clip.to - sliding.len, hold.src + (e.clientX - hold.x) * per));
+    drawPicked(brollOf(pick.id)); showEnds(sliding.src, sliding.len, 'from');
+  };
+  c.onpointerup = c.onpointercancel = () => {
+    if (!hold) return;
+    const moved = sliding && Math.abs(sliding.src - hold.src) > 0.01; hold = null; hideEnds();
+    if (moved) { const { src } = sliding, { id } = pick; change((s) => { [...s.over, ...s.alone].find((b) => b.id === id).src = src; }); }
+  };
+  new ResizeObserver(() => { if (sliding && pick) draw(); }).observe(c);
+}
+
+// ---- the first and the last picture, side by side, while a clip is trimmed
+/** part: the end that moves. Its picture comes from the video in front, the other one from the copy behind it. */
+function showEnds(src, len, part) {
+  const first = src + 0.02, last = src + len - 0.05, moves = part === 'to' ? 1 : 0, box = $('ends');
+  if (!ends) {
+    const r = ratioOf(view(), S.shape), h = Math.min($('stage').clientHeight - 24, ($('stage').clientWidth / 2 - 14) / r), k = devicePixelRatio || 1;
+    box.hidden = false;
+    for (const c of box.querySelectorAll('canvas')) { c.style.width = `${h * r}px`; c.style.height = `${h}px`; c.width = Math.round(h * r * k); c.height = Math.round(h * k); }
+    picture.back.cue = null; picture.back.pause();
+  }
+  const fresh = !ends;
+  ends = { moves, other: moves ? first : last };
+  picture.still(moves ? last : first); seekOther();
+  if (fresh) for (const v of [picture.front, picture.back]) paintEnd(v);
+}
+function seekOther() { const v = picture.back; if (!v.seeking && Math.abs(v.currentTime - ends.other) > 0.01) v.currentTime = ends.other; }
+function paintEnd(v) {
+  if (v.readyState < 2) return;
+  const c = $('ends').querySelectorAll('canvas')[v === picture.front ? ends.moves : 1 - ends.moves], w = c.width, h = c.height, p = place(view(), S.shape, S.fill, S.move / 100), g = c.getContext('2d');
+  g.fillStyle = '#000'; g.fillRect(0, 0, w, h); picturePainter(v)(g, p.x * w, p.y * h, p.w * w, p.h * h);
+}
+for (const v of [$('video'), $('video2')]) v.addEventListener('seeked', () => { if (!ends) return; paintEnd(v); if (v === picture.back) seekOther(); });
+function hideEnds() { if (!ends) return; ends = null; $('ends').hidden = true; }
 
 // ---------------------------------------------------------------- saving
 const b64 = (bytes) => new Promise((ok, no) => {
@@ -1755,19 +2029,23 @@ const STEPS = [['noise', 'Audio'], ['steady', 'Stabilise'], ['pauses', 'Pauses']
 const steps = () => (V?.clips ? STEPS.flatMap((s) => (s[0] === 'subs' ? [s, ['broll', 'B-roll']] : [s])) : STEPS);
 const TITLES = { ...Object.fromEntries(STEPS), broll: 'B-roll', shape: 'Shape of the video', export: 'Save video' };
 /** Opens a tool in place of the tool bar, or goes back to the bar when there is no name. */
-function openTab(name) {
-  if (name === 'clips') return openBoard();
+function openTab(name, bare) {
+  if (!name && !bare && V?.clips) name = 'clips';                           // a vlog always shows its clips when no other tool is open
+  if (name === 'clips' && !V?.clips) name = null;
+  const showed = trim;
+  trim = null; sliding = null; hideEnds(); $('peekNote').hidden = true;
   if (P.only) P.stop();
   songStop();
   sel = null; own = greying = false; tool = name; unsteadied = false; chosenLines = null; placing = null;
+  if (showed && !$('editor').hidden) P.show(true);
   if (name) { pick = null; $('toast').hidden = true; }
-  $('sheet').hidden = !name; document.body.classList.toggle('open', !!name);
+  $('sheet').hidden = !name; document.body.classList.toggle('open', !!name); drawHomeBar();
   if (!name) { if (V && keep.length) { here(); draw(); } return; }
   seen.add(name);
   for (const s of document.querySelectorAll('#panels > section')) s.hidden = s.dataset.tab !== name;
   const all = steps(), step = all.findIndex(([n]) => n === name), next = step >= 0 && all[step + 1];
   $('next').hidden = !next; if (next) $('next').textContent = `Next: ${next[1]}`;
-  $('sheetTitle').textContent = TITLES[name]; $('panels').scrollTop = 0;
+  $('sheetTitle').textContent = TITLES[name] || 'Clips'; $('panels').scrollTop = 0;
   if (name === 'subs') $('setup').open = !S.script.takes.length;
   if (name === 'music') findSongs();
   here();
@@ -1852,7 +2130,7 @@ function open(f) {
   if (work.of.split('|').pop() !== String(f.size)) { opened = mine; $('startMsg').textContent = `This is not the video of “${mine.name}”. ${isNumber(work.name) ? '' : `That one is called ${work.name}. `}Tap the project to choose again.`; return; }
   load(f, { ...mine }, work);
 }
-$('play').onclick = () => { if (P.playing || P.again) { P.stop(); P.show(true); } else P.start(); };
+$('play').onclick = () => { if (trim && !P.playing) return hear(trim.at > trim.clip.to - 0.2 ? trim.src : trim.at, trim.clip.to); if (P.playing || P.again) { P.stop(); P.show(true); } else P.start(); };
 /** Undo and Redo: takes the last state from one list and puts the present one in the other. */
 async function goBack(from, to) {
   const last = from[from.length - 1], sens = S.likeness;
@@ -1873,7 +2151,6 @@ $('pickDone').onclick = () => choosePick(null);
 $('pickPlay').onclick = () => { const it = listOf(pick.kind).find((x) => x.id === pick.id); P.stop(); P.pos = Math.max(0, it.from - 0.3); P.start(Math.min(D.totalOf(keep), it.to + 0.3)); };
 $('pickUsual').onclick = () => change((s) => { s.times = { ...s.times }; delete s.times[pick.id]; });
 $('pickOff').onclick = () => {
-  if (brollOf(pick.id)) return dropBroll(pick.id);
   const it = text.punches.find((x) => x.id === pick.id), gone = it.keys;
   pick = null; change((s) => { s.chosen = s.chosen.filter((k) => !gone.includes(k)); });
 };
@@ -2041,7 +2318,7 @@ $('wordsFile').onchange = async () => {
 $('scriptMatch').onclick = matchScript;
 $('export').onclick = save;
 $('share').onclick = () => phone?.share();
-new ResizeObserver(() => { if (V && $('stage').clientWidth) { layoutFrame(); line.draw(); } }).observe($('stage'));
+new ResizeObserver(() => { drawHomeBar(); if (V && $('stage').clientWidth) { layoutFrame(); line.draw(); } }).observe($('stage'));
 new ResizeObserver(() => { if (V && $('line').clientWidth) line.draw(); }).observe($('line'));
 /** Android could not open the video of a project: it was moved, deleted, or may no longer be read. */
 window.onLost = () => {
@@ -2059,11 +2336,13 @@ window.onBack = () => {
   if (solo) { songStop(); return true; }
   if (document.body.classList.contains('full')) { document.body.classList.remove('full'); return true; }
   if (!$('clips').hidden) { $('clipsBack').click(); return true; }
+  if (trim) { $('trClose').click(); return true; }
+  if (sliding) { $('pickSlide').click(); return true; }
   if (placing) { $('brCancel').click(); return true; }
   if (own) { $('selCancel').click(); return true; }
   if (greying) { $('monoCancel').click(); return true; }
   if (pick) { choosePick(null); return true; }
-  if (tool) { openTab(null); return true; }
+  if (tool && tool !== 'clips') { openTab(null); return true; }
   if (naming || dropping) { naming = dropping = null; drawHome(); return true; }
   if (!$('editor').hidden) { goHome(); return true; }
   return false;
