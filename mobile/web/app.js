@@ -1316,21 +1316,33 @@ function goHome() {
 }
 function openProject(p) {
   if (V?.project === p.id) { $('start').hidden = true; $('editor').hidden = false; layoutFrame(); P.show(true); return; }
-  opened = p; phone?.again?.(p.id); $('file').click();
+  opened = p; $('startMsg').textContent = ''; $('find').hidden = true;
+  const how = phone?.again?.(p.id, p.of || keptWork(p.id)?.of || '');
+  if (how === 'lost') window.onLost(); else if (how === 'copy') openCopy(p); else $('file').click();
+}
+/** The phone kept a copy, because the app this video came from does not let it be opened again later. */
+async function openCopy(p) {
+  busy('Opening the video…');
+  try {
+    const r = await fetch(`/project/${p.id}`), name = keptWork(p.id).name;
+    if (!r.ok) throw new Error('it is gone');
+    open(new File([await r.blob()], name, { type: /\.mov$/i.test(name) ? 'video/quicktime' : 'video/mp4' }));
+  } catch (e) { console.error(e); busy(); window.onLost(); }
 }
 drawHome();
 if (phone?.restarted?.()) $('startMsg').textContent = 'The app had to start again. Your work is safe: open your project to go on.';
 $('pick').onclick = () => { opened = null; $('file').click(); };
 $('close').onclick = goHome;
-$('file').onchange = () => {
-  const f = $('file').files[0], mine = opened; $('file').value = ''; opened = null;
-  if (!f) return;
+$('file').onchange = () => { const f = $('file').files[0]; $('file').value = ''; if (f) open(f); };
+/** Opens a video: as a new project, or with the work of the project that was tapped. */
+function open(f) {
+  const mine = opened; opened = null;
   if (!mine) return load(f);
   const work = keptWork(mine.id);
   if (!work) { $('startMsg').textContent = 'The edits of this project could not be read.'; return; }
-  if (work.of !== signature(f)) { opened = mine; $('startMsg').textContent = `This is not the video of “${mine.name}”. That one is called ${work.name}. Tap the project to choose again.`; return; }
+  if (work.of.split('|').pop() !== String(f.size)) { opened = mine; $('startMsg').textContent = `This is not the video of “${mine.name}”. That one is called ${work.name}. Tap the project to choose again.`; return; }
   load(f, { ...mine }, work);
-};
+}
 $('play').onclick = () => { if (P.playing || P.again) { P.stop(); P.show(true); } else P.start(); };
 /** Undo and Redo: takes the last state from one list and puts the present one in the other. */
 async function goBack(from, to) {

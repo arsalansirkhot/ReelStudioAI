@@ -6,11 +6,13 @@ import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.ContentValues;
 import android.content.Intent;
+import android.content.UriPermission;
 import android.content.SharedPreferences;
 import android.content.res.AssetFileDescriptor;
 import android.net.Uri;
 import android.os.Bundle;
 import android.provider.MediaStore;
+import android.provider.OpenableColumns;
 import android.util.Base64;
 import android.view.WindowManager;
 import android.database.Cursor;
@@ -55,13 +57,15 @@ public class MainActivity extends Activity {
     private static final int PICK_VIDEO = 1, PICK_PACK = 2, PICK_FOLDER = 3;
     /** Pages ask for a song by this path and the song's id. */
     private static final String MUSIC = "/music/";
+    /** Pages ask for the copy of a project's video by this path and the project's id. */
+    private static final String PROJECT = "/project/";
     private WebView web;
     /** The page's process was stopped by Android and the app started it again. */
     private static boolean restarted;
-    /** The project whose video the page asked for, so the picker is not needed. */
-    private volatile String wantedVideo;
-    /** The video that was chosen last. */
-    private volatile String chosen;
+    /** The video of the project that the page is opening, so the picker is not needed. */
+    private volatile Uri wantedVideo;
+    /** The video that the page got last. */
+    private volatile Uri chosen;
     /** The picker that is open is for a video, and not for a script or a word list. */
     private boolean forVideo;
     private ValueCallback<Uri[]> picker;
@@ -160,20 +164,49 @@ public class MainActivity extends Activity {
         try {
             getContentResolver().takePersistableUriPermission(video, Intent.FLAG_GRANT_READ_URI_PERMISSION);
         } catch (SecurityException e) {
-            Log.w("MobileReelStudio", e);                                  // it can then not be opened by itself next time
+            Log.w("MobileReelStudio", e);                                  // some apps do not allow it; own() then keeps a copy
         }
-        chosen = video.toString();
+        chosen = video;
     }
 
-    /** The video of a project, or null when it can no longer be read. */
-    private Uri videoOf(String id) {
+    /** May this video still be read after the app was closed? */
+    private boolean stays(Uri video) {
+        for (UriPermission p : getContentResolver().getPersistedUriPermissions()) if (p.isReadPermission() && p.getUri().equals(video)) return true;
+        return false;
+    }
+
+    /**
+     * The video of a project, or null when it can no longer be read. of is its name and size, "reel.mp4|12345": what was
+     * noted for the project is only used when it is that video. If not, it is looked for among all videos chosen before.
+     */
+    private Uri videoOf(String id, String of) {
         String s = getPreferences(MODE_PRIVATE).getString("video:" + id, null);
-        if (s == null) return null;
-        try (AssetFileDescriptor f = getContentResolver().openAssetFileDescriptor(Uri.parse(s), "r")) {
-            return f == null ? null : Uri.parse(s);
+        if (s != null && isVideo(Uri.parse(s), of)) return Uri.parse(s);
+        for (UriPermission p : getContentResolver().getPersistedUriPermissions()) if (p.isReadPermission() && isVideo(p.getUri(), of)) return p.getUri();
+        return null;
+    }
+
+    private boolean isVideo(Uri uri, String of) {
+        try (AssetFileDescriptor f = getContentResolver().openAssetFileDescriptor(uri, "r")) {
+            if (f == null) return false;
+            long size = f.getLength();
+            return size < 0 ? of.startsWith(nameOf(uri) + "|") : of.endsWith("|" + size);
         } catch (IOException | RuntimeException e) {
-            return null;
+            return false;                                                  // moved, deleted, or a folder
         }
+    }
+
+    private String nameOf(Uri uri) {
+        try (Cursor c = getContentResolver().query(uri, new String[] {OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            return c != null && c.moveToFirst() ? c.getString(0) : "";
+        }
+    }
+
+    /** A file of a project: its work (.json), what the list shows (.card) or a copy of its video (.video). */
+    private File project(String id, String end) {
+        File folder = new File(getFilesDir(), "projects");
+        folder.mkdirs();
+        return new File(folder, id.replaceAll("[^a-z0-9]", "") + end);
     }
 
     private Uri musicFolder() {
@@ -242,11 +275,10 @@ public class MainActivity extends Activity {
             if (picker != null) picker.onReceiveValue(null);
             picker = callback;
             if (wantedVideo != null) {
-                Uri video = videoOf(wantedVideo);
+                chosen = wantedVideo;
                 wantedVideo = null;
                 picker = null;
-                callback.onReceiveValue(video == null ? null : new Uri[] {video});
-                if (video == null) tell("onLost", new JSONObject());
+                callback.onReceiveValue(new Uri[] {chosen});
                 return true;
             }
             forVideo = wanted(params).startsWith("video");
@@ -286,6 +318,7 @@ public class MainActivity extends Activity {
                     if (song == null) throw new IOException("no such song");
                     return new WebResourceResponse("application/octet-stream", null, song);
                 }
+                if (u.getPath().startsWith(PROJECT)) return new WebResourceResponse("application/octet-stream", null, new FileInputStream(project(u.getPath().substring(PROJECT.length()), ".video")));
                 return new WebResourceResponse(type(u.getPath()), "utf-8", getAssets().open("web" + u.getPath()));
             } catch (IOException e) {
                 WebResourceResponse none = new WebResourceResponse("text/plain", "utf-8", new ByteArrayInputStream(new byte[0]));
@@ -329,10 +362,17 @@ public class MainActivity extends Activity {
         private RandomAccessFile out;
         private Uri saved;
 
-        /** The next request for a file gets the video of this project. */
+        /**
+         * Makes the video of a project ready. "file": the next request for a file gets it. "copy": the page can load it from
+         * PROJECT + id. "lost": it can no longer be read and has to be chosen again.
+         */
         @JavascriptInterface
-        public void again(String id) {
-            wantedVideo = id;
+        public String again(String id, String of) {
+            chosen = null;                                                 // whatever was opened before is not this project's
+            wantedVideo = videoOf(id, of);
+            if (wantedVideo != null) return "file";
+            File copy = project(id, ".video");
+            return of.endsWith("|" + copy.length()) ? "copy" : "lost";
         }
 
         /** True once, after the page had to be started again. */
@@ -387,10 +427,32 @@ public class MainActivity extends Activity {
             }
         }
 
-        /** The video that was chosen last belongs to this project. */
+        /** The video that was handed over last belongs to this project. */
         @JavascriptInterface
-        public void own(String id) {
-            if (chosen != null) getPreferences(MODE_PRIVATE).edit().putString("video:" + id, chosen).apply();
+        public void own(final String id) {
+            final Uri video = chosen;
+            if (video == null) return;                                     // opened from its copy
+            getPreferences(MODE_PRIVATE).edit().putString("video:" + id, video.toString()).apply();
+            if (stays(video)) return;
+            new Thread() {                                                 // may only be read until the app is closed: keep a copy
+                @Override
+                public void run() {
+                    File next = project(id, ".video.new");
+                    try (AssetFileDescriptor f = getContentResolver().openAssetFileDescriptor(video, "r")) {
+                        if (f == null || f.getLength() == project(id, ".video").length()) return;
+                        if (f.getLength() > getFilesDir().getUsableSpace() - (1L << 30)) return;   // leaves 1 GB free
+                        try (InputStream from = f.createInputStream(); OutputStream to = new FileOutputStream(next)) {
+                            byte[] buf = new byte[1 << 20];
+                            for (int n; (n = from.read(buf)) > 0; ) to.write(buf, 0, n);
+                        }
+                        if (getPreferences(MODE_PRIVATE).contains("video:" + id)) next.renameTo(project(id, ".video"));
+                    } catch (IOException | RuntimeException e) {
+                        Log.w("MobileReelStudio", e);
+                    } finally {
+                        next.delete();
+                    }
+                }
+            }.start();
         }
 
         /** Deletes a project. The video itself stays where it is. */
@@ -399,19 +461,13 @@ public class MainActivity extends Activity {
             SharedPreferences kept = getPreferences(MODE_PRIVATE);
             String video = kept.getString("video:" + id, null);
             kept.edit().remove("video:" + id).apply();
-            for (String end : new String[] {".json", ".card"}) project(id, end).delete();
+            for (String end : new String[] {".json", ".card", ".video"}) project(id, end).delete();
             if (video == null || kept.getAll().containsValue(video)) return;
             try {
                 getContentResolver().releasePersistableUriPermission(Uri.parse(video), Intent.FLAG_GRANT_READ_URI_PERMISSION);
             } catch (SecurityException ignored) {
                 // it was not held any more
             }
-        }
-
-        private File project(String id, String end) {
-            File folder = new File(getFilesDir(), "projects");
-            folder.mkdirs();
-            return new File(folder, id.replaceAll("[^a-z0-9]", "") + end);
         }
 
         private String read(File f) throws IOException {

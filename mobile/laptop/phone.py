@@ -58,17 +58,22 @@ def dialog(kind, title, types=()):
 class Settings:
     """Small things to remember: the last video and the music folder."""
     file = DATA / "settings.json"
+    one = threading.RLock()  # read while half written, it would seem empty and every project would lose its video
 
     @classmethod
     def all(cls):
-        try:
-            return json.loads(cls.file.read_text("utf-8"))
-        except (OSError, ValueError):
-            return {}
+        with cls.one:
+            try:
+                return json.loads(cls.file.read_text("utf-8"))
+            except (OSError, ValueError):
+                return {}
 
     @classmethod
     def put(cls, key, value):
-        cls.file.write_text(json.dumps({**cls.all(), key: value}), "utf-8")
+        with cls.one:
+            text, new = json.dumps({**cls.all(), key: value}), cls.file.with_suffix(".new")
+            new.write_text(text, "utf-8")
+            os.replace(new, cls.file)
 
 
 class Speech:
