@@ -1,6 +1,6 @@
 # NewStyleEditor (first called MobileReelStudio)
 
-A separate Android app (Android 10 or newer): clean noise, steady shaky video, make parts black and white, remove pauses, remove repeats, zoom on sentences, follow a script, show subtitles and punch words, choose the shape, add an opening effect, an end card and music, save to the gallery. Everything runs on the phone, and the app has no internet permission.
+A separate Android app (Android 10 or newer): clean noise, steady shaky video, make parts black and white, remove pauses, remove repeats, zoom on sentences, follow a script, show subtitles and punch words, choose the shape, add an opening effect, an end card and music, save to the gallery. It can also save only the sound of a video or of an Instagram reel. All editing runs on the phone without the internet; only getting a reel from its link uses it.
 
 - `web/`: the app's screens and logic. `picture.js` keeps the preview picture with the sound, `text.js` draws subtitles and punch words, `script.js` lines the script up with the voice, `dsp.js` is the sound analysis, `export.js` writes the MP4, `timeline.js` draws the timeline and handles touches on it, `app.js` is the screen.
 - `android/`: a small shell that shows those pages, opens the video picker and saves to the gallery.
@@ -10,7 +10,7 @@ Third-party parts: Poppins, Anton and Figtree fonts (OFL), eSpeak NG (GPL-3.0, r
 
 ## Transcribing
 
-`Speech.java` runs the speech engines on the phone with sherpa-onnx (`build.sh` fetches the library). Kokni and Hindi use AI4Bharat's IndicConformer 600M (MIT), one 659 MB file for each; Kokni uses the Marathi one, the nearest language it knows. English uses OpenAI's Whisper large-v3-turbo. None of these files are in the app: the person downloads one in the browser, once, and picks it in the app, so the app still needs no internet permission. `web/transcript.js` turns the result into English letters, takes the script's spelling for words that were heard (`spellFromScript`; it never adds or replaces a sentence, because people do not say their script word for word), learns spellings from corrections, and breaks lines. `timeWords` in `web/script.js` finds when each word is said. `web/words.js` spells words the person's way: from a private words file they load (never in this repository), from the corrections they make (`lessons`), and for English words from `web/english.js`.
+`Speech.java` runs the speech engines on the phone with sherpa-onnx (`build.sh` fetches the library). Kokni and Hindi use AI4Bharat's IndicConformer 600M (MIT), one 659 MB file for each; Kokni uses the Marathi one, the nearest language it knows. English uses OpenAI's Whisper large-v3-turbo. None of these files are in the app: the person downloads one in the browser, once, and picks it in the app, so the editor itself never goes online. `web/transcript.js` turns the result into English letters, takes the script's spelling for words that were heard (`spellFromScript`; it never adds or replaces a sentence, because people do not say their script word for word), learns spellings from corrections, and breaks lines. `timeWords` in `web/script.js` finds when each word is said. `web/words.js` spells words the person's way: from a private words file they load (never in this repository), from the corrections they make (`lessons`), and for English words from `web/english.js`.
 
 Kokni and Hindi can also be put into English. This uses another download, Whisper large-v3 (1.1 GB). Its Hindi is good; its Kokni is often wrong and needs checking.
 
@@ -21,6 +21,10 @@ Every video is a project. `web/keep.js` writes its choices down 0.2 s after each
 ## Single videos and vlogs
 
 A vlog has several clips: some with talking, some with B-roll that lies on top of the talking or plays on its own. `web/vlog.js` holds the idea. All clips stand one after another on one hidden line of time that never changes, so pauses, repeats, transcribing and subtitles work on it just as on a single video. The order in the vlog is only the order of the kept parts (`keep`); B-roll on its own is one more part in between, and `shots` is the same list with the pictures of the B-roll on top. The preview plays one small copy of all clips joined together; saving reads the clips themselves, and fills the vlog's shape with each of them.
+
+## Audio download
+
+`web/audio.js` is the screen: it writes the sound of a file as MP3, WAV or unchanged, into a folder that the person chose once. For a link the device side gets the file first. On the phone `Reel.java` opens the reel's public page in a hidden page of its own, `web/reelfind.js` finds the video in it, and the app downloads it. On the laptop the `Reel` class in `phone.py` runs yt-dlp, which it fetches the first time a link is used and again when Instagram has changed. **This is the only use of the internet, and must stay so:** the editor's own page is blocked from the network (`setBlockNetworkLoads`). MP3 is made by Mediabunny's MP3 encoder (MPL-2.0, contains LAME, LGPL).
 
 ## Hook, outro and music
 

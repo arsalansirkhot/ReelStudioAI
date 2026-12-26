@@ -14,6 +14,10 @@
 <symbol id="i-out" viewBox="0 0 24 24"><path d="M15 4h4v16h-4M14 12H4l4-4M4 12l4 4"/></symbol>
 <symbol id="i-split" viewBox="0 0 24 24"><path d="M12 3v18M8 7H4v10h4M16 7h4v10h-4"/></symbol>
 <symbol id="i-slide" viewBox="0 0 24 24"><path d="M4 5v14M20 5v14M8 12h8M10 9l-3 3 3 3M14 9l3 3-3 3"/></symbol>
+<symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 6 .4l3-3a4 4 0 0 0-5.700-5.700l-1.300 1.300M14 10a4 4 0 0 0-6-.4l-3 3a4 4 0 0 0 5.700 5.700l1.300-1.300"/></symbol>
+<symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2.500h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+<symbol id="i-save" viewBox="0 0 24 24"><path d="M12 4v11M7.500 11l4.500 4.500 4.500-4.500M5 20h14"/></symbol>
+<symbol id="i-share" viewBox="0 0 24 24"><path d="M12 15V4M8 8l4-4 4 4M5 12v7h14v-7"/></symbol>
 <symbol id="i-swap" viewBox="0 0 24 24"><path d="M4 8h14l-3-3M20 16H6l3 3"/></symbol></defs></svg>
 <section id="start">
   <h1>NewStyleEditor</h1>
@@ -21,9 +25,40 @@
   <h2 id="newTitle">Start something new</h2>
   <button class="kind" id="pick"><svg class="i" aria-hidden="true"><use href="#i-shape"/></svg><span>Single video<small>One clip of you talking.</small></span></button>
   <button class="kind" id="pickVlog"><svg class="i" aria-hidden="true"><use href="#i-clips"/></svg><span>Vlog<small>Several clips: you talk, and B-roll plays on top or on its own.</small></span></button>
+  <button class="kind" id="pickAudio"><svg class="i" aria-hidden="true"><use href="#i-music"/></svg><span>Audio download<small>Save only the sound, from your video or an Instagram reel link.</small></span></button>
   <p id="startMsg" role="status"></p>
   <button class="wide" id="find" hidden>Choose the video</button>
   <div id="projects" hidden><h2>Your projects</h2><p class="note">Everything you do is saved by itself.</p><ul id="projectList"></ul></div>
+</section>
+
+<section id="audio" hidden>
+  <header><button id="auBack" class="round" aria-label="Back"><svg class="i" aria-hidden="true"><use href="#i-close"/></svg></button><h1>Audio download</h1><i></i></header>
+  <div id="auBody">
+    <div>
+      <div class="choices" id="auFrom" role="radiogroup" aria-label="Where the sound comes from"><button data-v="video">From a video</button><button data-v="link">Instagram link</button></div>
+      <button class="wide" id="auVideo"><svg class="i" aria-hidden="true"><use href="#i-shape"/></svg>Choose a video</button>
+      <div class="field" id="auLinkBox"><svg class="i" aria-hidden="true"><use href="#i-link"/></svg><input id="auLink" type="url" inputmode="url" enterkeyhint="go" autocomplete="off" spellcheck="false" placeholder="Link of the reel" aria-label="Link of the reel"><button id="auPaste">Paste</button></div>
+      <p class="note" id="auLinkNote">For public reels. Only this uses the internet; everything else in the app stays offline. Use sounds that are yours or that you may use.</p>
+      <p id="auMsg" role="status"></p>
+      <div id="auFound" hidden><div id="auPic"></div><p><b id="auTitle"></b><small id="auLong"></small></p><button id="auPlay" aria-label="Listen"></button></div>
+    </div>
+    <div id="auSet" hidden>
+      <h2 id="auNameTitle">Name</h2>
+      <div class="field"><input id="auName" type="text" maxlength="80" enterkeyhint="done" autocomplete="off" aria-labelledby="auNameTitle"><svg class="i" aria-hidden="true"><use href="#i-edit"/></svg></div>
+      <h2>Type of file</h2>
+      <div class="choices" id="auKind" role="radiogroup" aria-label="Type of file"><button data-v="mp3">MP3</button><button data-v="wav">WAV</button><button data-v="same">Original sound</button></div>
+      <h2 id="auFolderTitle">Save in this folder</h2>
+      <div class="field" id="auFolderRow"><svg class="i" aria-hidden="true"><use href="#i-folder"/></svg><span><span id="auFolder"></span><small id="auPlace"></small></span><button id="auChange">Change</button></div>
+      <p class="note" id="auFolderNote">Choose it once, and the app remembers it. Android does not allow the Download folder itself, but a folder inside it is fine.</p>
+    </div>
+    <div id="auSaved" hidden>
+      <i><svg class="i" aria-hidden="true"><use href="#i-check"/></svg></i><h1>Audio saved</h1><p id="auSavedName" role="status"></p>
+      <div class="field"><svg class="i" aria-hidden="true"><use href="#i-folder"/></svg><span><span id="auSavedIn"></span><small id="auSavedPlace"></small></span></div>
+      <p class="note">The app remembers this folder for next time.</p>
+    </div>
+  </div>
+  <div id="auEnd" hidden><button class="main" id="auSave"><svg class="i" aria-hidden="true"><use href="#i-save"/></svg>Save audio</button></div>
+  <div id="auMore" hidden><button class="wide" id="auShare"><svg class="i" aria-hidden="true"><use href="#i-share"/></svg>Share</button><button class="main" id="auAgain">Save another audio</button></div>
 </section>
 
 <section id="clips" hidden>
@@ -356,6 +391,7 @@
 </div></div>
 <div id="toast" role="status" hidden></div>
 <input type="file" id="file" accept="video/*" hidden>
+<input type="file" id="audioFile" accept="video/*,audio/*" hidden>
 <input type="file" id="clipFiles" accept="video/*" multiple hidden>
 <input type="file" id="wordsFile" accept="application/json,.json" hidden>
 <input type="file" id="textFile" accept="text/plain,.txt" hidden>

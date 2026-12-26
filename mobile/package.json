@@ -20,6 +20,7 @@
     "@fontsource/rock-salt": "5.3.1",
     "@lofcz/deepfilternet-web": "0.1.0",
     "@mediabunny/aac-encoder": "1.66.8",
+    "@mediabunny/mp3-encoder": "1.66.8",
     "mediabunny": "1.66.8",
     "onnxruntime-web": "1.22.0"
   }

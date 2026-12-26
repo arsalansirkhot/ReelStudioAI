@@ -17,7 +17,7 @@ fetch kotlin-stdlib.jar https://repo1.maven.org/maven2/org/jetbrains/kotlin/kotl
 fetch person.onnx https://github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/rvm_mobilenetv3_fp32.onnx 88d4531297118f595bf2fd60f6f566aec2e559393802d1f436c380f0cbbd2828
 npm ci --ignore-scripts --no-audit --no-fund
 rm -rf build && mkdir -p build/{classes,stubs,assets/web,lib/arm64-v8a} web/vendor
-cp node_modules/mediabunny/dist/bundles/mediabunny.min.mjs node_modules/@mediabunny/aac-encoder/dist/bundles/mediabunny-aac-encoder.min.mjs web/vendor/
+cp node_modules/mediabunny/dist/bundles/mediabunny.min.mjs node_modules/@mediabunny/aac-encoder/dist/bundles/mediabunny-aac-encoder.min.mjs node_modules/@mediabunny/mp3-encoder/dist/bundles/mediabunny-mp3-encoder.min.mjs web/vendor/
 cp node_modules/@lofcz/deepfilternet-web/dist/index.js web/vendor/deepfilter.mjs
 cp node_modules/@lofcz/deepfilternet-web/dist/df_bg.wasm web/vendor/
 cp node_modules/@echogarden/espeak-ng-emscripten/{espeak-ng.js,espeak-ng.data} web/vendor/
@@ -30,6 +30,7 @@ for f in figtree-latin-400 figtree-latin-500 figtree-latin-600 figtree-latin-700
 done
 node tests/dsp.test.mjs
 node tests/vlog.test.mjs
+node tests/audio.test.mjs
 cp -r web/. build/assets/web/
 # The speech engine and what it needs from other libraries
 unzip -qo libs/sherpa-onnx.aar classes.jar 'jni/arm64-v8a/*' -d build/aar

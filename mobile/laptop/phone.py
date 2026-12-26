@@ -1,7 +1,8 @@
 """MobileReelStudio on a laptop, for trying a version out before it goes on the phone.
 
 The app itself is the same web page as on the phone. This program does what the Android side does there: choosing files,
-the music folder, saving, keeping the work and turning speech into text. Nothing leaves the laptop.
+the music folder, saving, keeping the work and turning speech into text. Nothing leaves the laptop. Only the Reel class,
+which gets the sound of an Instagram reel when a link is given, uses the internet.
 """
 import base64
 import json
@@ -15,6 +16,7 @@ import subprocess
 import sys
 import tarfile
 import threading
+import time
 import urllib.parse
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -61,7 +63,7 @@ VIDEOS = [["Videos", "*.mp4 *.mov *.m4v *.mkv *.webm *.3gp"]]
 
 
 class Settings:
-    """Small things to remember: the last video and the music folder."""
+    """Small things to remember: the videos, the music folder and the folder for audio."""
     file = DATA / "settings.json"
     one = threading.RLock()  # read while half written, it would seem empty and every project would lose its video
 
@@ -183,6 +185,82 @@ jobs = queue.Queue()                                                       # spe
 def worker():
     while True:
         jobs.get()()
+
+
+class Reel:
+    """Gets the sound of a public reel with yt-dlp. Instagram changes often, so yt-dlp lives in its own folder and is
+    fetched again when it fails. It is a program of its own, and nothing of it is loaded until a link is given."""
+    tools, files = DATA / "links", DATA / "reel"
+    run = None
+    stopped = False
+    one = threading.Lock()
+
+    @classmethod
+    def call(cls, args, env=None):
+        cls.run = subprocess.Popen([sys.executable, *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, cwd=cls.files, encoding="utf-8", errors="replace")
+        if cls.stopped:
+            cls.run.kill()
+        lines = []
+        for text in cls.run.stdout:
+            part = re.match(r"part *([\d.]+)%", text)
+            if part:
+                tell("onReel", {"part": min(1, float(part[1]) / 100)})
+            elif text.strip():
+                lines.append(text.strip())
+        return cls.run.wait(), lines
+
+    @classmethod
+    def install(cls, newest):
+        tell("onReel", {"say": "Getting the newest download tool…" if newest else "Getting the download tool. This happens only once…"})
+        fresh = cls.tools.with_suffix(".new")
+        shutil.rmtree(fresh, ignore_errors=True)
+        code, said = cls.call(["-m", "pip", "install", "--quiet", "--disable-pip-version-check", "--target", str(fresh), *(["--pre"] if newest else []), "yt-dlp[curl-cffi]"])
+        if code:
+            shutil.rmtree(fresh, ignore_errors=True)
+            print("\n".join(said))
+            raise OSError("The download tool could not be fetched. Check that the laptop is online, then try again.")
+        shutil.rmtree(cls.tools, ignore_errors=True)
+        os.replace(fresh, cls.tools)
+
+    @classmethod
+    def get(cls, link):
+        """Returns what the page needs to know. The files are in cls.files afterwards."""
+        shutil.rmtree(cls.files, ignore_errors=True)
+        cls.files.mkdir(parents=True)
+        if not cls.tools.is_dir():
+            cls.install(False)
+        while True:
+            tell("onReel", {"say": "Getting the reel…"})
+            code, said = cls.call(["-m", "yt_dlp", "--ignore-config", "--no-cache-dir", "--playlist-items", "1", "--no-warnings", "--newline", "--progress-template", "part %(progress._percent_str)s",
+                                   "--fixup", "never", "--socket-timeout", "20", "--retries", "3", "-f", "ba[ext=m4a]/ba/b", "--write-thumbnail", "--write-info-json", "-o", "reel.%(ext)s", "--", link],
+                                  {**os.environ, "PYTHONPATH": str(cls.tools), "PYTHONIOENCODING": "utf-8"})
+            sound = cls.sound()
+            if code == 0 and sound:
+                break
+            if cls.stopped:
+                raise OSError("")
+            why = " ".join(x for x in said if x.startswith("ERROR"))
+            print("\n".join(said))
+            if re.search(r"getaddrinfo|resolve host|curl: \((?:6|7|28)\)|Failed to establish|Network is unreachable|timed out", why, re.I):
+                raise OSError("Instagram could not be reached. Check that the laptop is online, then try again.")
+            if "private" in why.lower():
+                raise OSError("This reel is private. Only public reels work.")
+            if time.time() - (cls.tools / "yt_dlp").stat().st_ctime < 6 * 3600:
+                raise OSError("Instagram did not give this reel. It may be private or removed, or Instagram is blocking downloads right now. Try again later, or save the video and use “From a video”.")
+            cls.install(True)
+        try:
+            about = json.loads((cls.files / "reel.info.json").read_text("utf-8"))
+        except (OSError, ValueError):
+            about = {}
+        return {"by": about.get("channel") or about.get("uploader") or "", "picture": cls.picture() is not None}
+
+    @classmethod
+    def sound(cls):
+        return next((f for f in cls.files.glob("reel.*") if f.suffix in {".m4a", ".mp4", ".webm", ".mp3", ".mkv"}), None)
+
+    @classmethod
+    def picture(cls):
+        return next((f for f in cls.files.glob("reel.*") if f.suffix in {".jpg", ".jpeg", ".webp", ".png"}), None)
 
 
 class Phone:
@@ -332,6 +410,69 @@ class Phone:
         if Phone.last and os.name == "nt":
             subprocess.Popen(["explorer", "/select,", str(Phone.last)])
 
+    def audioPick(self):
+        def choose():
+            folder = dialog("folder", "Choose where to save the audio")
+            if folder:
+                Settings.put("audio", folder)
+                tell("onAudioFolder", {})
+        threading.Thread(target=choose, daemon=True).start()
+
+    def audioFolder(self):
+        """Where audio is saved: {name, place}, or {} when no folder is chosen or it is gone."""
+        folder = Path(Settings.all().get("audio") or "")
+        if not folder.is_absolute() or not folder.is_dir():
+            return "{}"
+        return json.dumps({"name": folder.name or str(folder), "place": str(folder.parent) if folder.name else ""})
+
+    def audioSave(self, name):
+        """Puts what begin() and write() made in the chosen folder. A file that is there already is never replaced."""
+        try:
+            Phone.out.close()
+            Phone.out = None
+            folder, name = Path(Settings.all().get("audio") or ""), Path(os.path.basename(name))
+            if not folder.is_absolute() or not folder.is_dir():
+                raise OSError("the folder is not there any more. Choose it again")
+            for n in range(1, 1000):
+                to = folder / (name.name if n == 1 else f"{name.stem} ({n}){name.suffix}")
+                try:
+                    with open(to, "xb") as new, open(self.temp, "rb") as made:
+                        shutil.copyfileobj(made, new, 1 << 20)
+                    break
+                except FileExistsError:
+                    continue
+                except OSError:
+                    if to.exists():
+                        to.unlink(missing_ok=True)
+                    raise
+            else:
+                raise OSError("there are too many files with this name")
+            self.discard()
+            Phone.last = to
+            return json.dumps({"name": to.name})
+        except OSError as e:
+            return json.dumps({"error": e.strerror or str(e)})
+
+    def reel(self, link):
+        """Gets the sound of a reel. The page hears about it through onReel, and then loads /reel."""
+        if not re.fullmatch(r"https://www\.instagram\.com/(share/(reel/|p/)?|reel/|p/|tv/)[\w-]+/", link):
+            raise ValueError("not a reel")
+
+        def get():
+            with Reel.one:
+                Reel.stopped = False
+                try:
+                    tell("onReel", {"ready": True, **Reel.get(link)})
+                except Exception as e:
+                    if not Reel.stopped:
+                        tell("onReel", {"error": str(e)})
+        threading.Thread(target=get, daemon=True).start()
+
+    def reelStop(self):
+        Reel.stopped = True
+        if Reel.run and Reel.run.poll() is None:
+            Reel.run.kill()
+
     def packReady(self, kind):
         return speech[kind].ready()
 
@@ -441,6 +582,9 @@ class Server(BaseHTTPRequestHandler):
         if path == "/video":
             n = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("n")
             return self.send_file((Phone.clips[int(n[0])] if n else Phone.chosen) or "") if self.mine() else None
+        if path == "/reel":
+            wants = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            return self.send_file((Reel.picture() if "picture" in wants else Reel.sound()) or "") if self.mine() else None
         if path.startswith("/music/"):
             return self.send_file(Path(Settings.all().get("music", "")) / os.path.basename(path))
         file = (WEB / path.lstrip("/")).resolve()

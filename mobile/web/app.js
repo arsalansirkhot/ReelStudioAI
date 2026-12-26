@@ -10,6 +10,7 @@ import { steadied } from './steady.js';
 import { hookSound, useShutter } from './music.js';
 import { dropProject, keepCard, keepPart, keepWork, keptPart, keptWork, newProject, projects, trimParts } from './keep.js';
 import { LOUD, arrange, clipAt, insertAlone, nextFrom, onlyOf, placeOver, runsOf, shotsOf, speechIn, talkTime, talking, vlogSound, vlogSpans } from './vlog.js';
+import { audioScreen } from './audio.js';
 import { firstPicture, joinCopies, openVideo, openSong, readAudio, exportVideo, cutOut, drawPerson, cutOutPainter, measureShake, layOf, thumbnails, isHeavy, lightCopy, BufferTarget, StreamTarget } from './export.js';
 
 const $ = (id) => document.getElementById(id);
@@ -1278,6 +1279,8 @@ const numberOf = (c) => V.clips.findIndex((x) => x.id === c.id) + 1;
 const later = (p) => `${Math.round(p * 100)}%`;
 /** Asks for clips. Files picked for a kept vlog go to that vlog. */
 const askClips = () => $('clipFiles').click();
+const soundOnly = audioScreen(phone, { busy, tick: (p) => tick(p), toast, b64: (x) => b64(x), home: () => { $('start').hidden = false; drawHome(); } });
+$('pickAudio').onclick = () => { P.stop(); songStop(); $('startMsg').textContent = ''; $('find').hidden = true; opened = null; soundOnly.open(); };
 $('pickVlog').onclick = () => { board = claiming = opened = null; askClips(); };
 $('clipFiles').onchange = () => {
   const files = [...$('clipFiles').files]; $('clipFiles').value = '';
@@ -2326,7 +2329,7 @@ window.onLost = () => {
   if (p) $('startMsg').textContent = `The video of “${p.name}” could not be opened by itself. Choose the same video once, and your edits come back.`;
   if (p) { $('find').hidden = false; $('find').onclick = () => { $('find').hidden = true; opened = p; $('file').click(); }; }
 };
-window.onHide = () => { songStop(); if (P.playing) { P.stop(); P.show(true); } keepNow(); };       // also called by Android when the app is left
+window.onHide = () => { songStop(); soundOnly.hide(); if (P.playing) { P.stop(); P.show(true); } keepNow(); };       // also called by Android when the app is left
 document.addEventListener('visibilitychange', () => { if (document.hidden) window.onHide(); });
 /** Android's Back button: true means the app dealt with it. */
 window.onBack = () => {
@@ -2335,6 +2338,7 @@ window.onBack = () => {
   if (P.playing) { P.stop(); return true; }
   if (solo) { songStop(); return true; }
   if (document.body.classList.contains('full')) { document.body.classList.remove('full'); return true; }
+  if (soundOnly.back()) return true;
   if (!$('clips').hidden) { $('clipsBack').click(); return true; }
   if (trim) { $('trClose').click(); return true; }
   if (sliding) { $('pickSlide').click(); return true; }
@@ -2348,6 +2352,6 @@ window.onBack = () => {
   return false;
 };
 if (!window.VideoEncoder || !window.AudioDecoder || !HTMLScriptElement.supports?.('importmap')) {
-  $('pick').disabled = $('pickVlog').disabled = true;
+  $('pick').disabled = $('pickAudio').disabled = $('pickVlog').disabled = true;
   $('startMsg').textContent = 'This phone needs a newer Android System WebView. Update it in the Play Store, then open this app again.';
 }

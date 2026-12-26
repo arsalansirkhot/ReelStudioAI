@@ -6,6 +6,7 @@ import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.ContentValues;
 import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.UriPermission;
 import android.content.SharedPreferences;
@@ -21,6 +22,7 @@ import android.provider.DocumentsContract;
 import android.util.Log;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.JavascriptInterface;
+import android.webkit.MimeTypeMap;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
@@ -61,12 +63,16 @@ import org.json.JSONObject;
 public class MainActivity extends Activity {
     /** Reserved by Google for pages packed inside an app; it never reaches the internet. */
     private static final String HOST = "appassets.androidplatform.net";
-    private static final int PICK_VIDEO = 1, PICK_PACK = 2, PICK_FOLDER = 3;
+    private static final int PICK_VIDEO = 1, PICK_PACK = 2, PICK_FOLDER = 3, PICK_AUDIO_FOLDER = 4;
     /** Pages ask for a song by this path and the song's id. */
     private static final String MUSIC = "/music/";
     /** Pages ask for the copy of a project's video by this path and the project's id. */
     private static final String PROJECT = "/project/";
+    /** The page asks for the reel that was fetched last by this path. */
+    private static final String REEL = "/reel";
     private WebView web;
+    /** Used on the main thread only. */
+    private Reel reel;
     /** The page's process was stopped by Android and the app started it again. */
     private static boolean restarted;
     /** The video of the project that the page is opening, so the picker is not needed. */
@@ -78,7 +84,7 @@ public class MainActivity extends Activity {
     /** Every clip that the page got since the app was started. */
     private final Set<Uri> handed = Collections.synchronizedSet(new LinkedHashSet<Uri>());
     /** The picker that is open is for a video, and not for a script or a word list; and for the clips of a vlog. */
-    private boolean forVideo, forClips;
+    private boolean forVideo, forClips, forSound;
     private ValueCallback<Uri[]> picker;
     /** The speech packs: kokni, hindi, english and translate. */
     private final Map<String, Speech> packs = new HashMap<>();
@@ -108,6 +114,7 @@ public class MainActivity extends Activity {
         s.setDomStorageEnabled(true);
         s.setMediaPlaybackRequiresUserGesture(false);
         s.setAllowFileAccess(false);
+        s.setBlockNetworkLoads(true);                                      // editing stays offline: only Reel uses the internet
         s.setTextZoom(100);
         web.addJavascriptInterface(new Phone(), "Phone");
         web.setWebViewClient(new Pages());
@@ -124,6 +131,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (reel != null) reel.stop();
         web.destroy();
         web = null;
         listener.shutdown();
@@ -150,6 +158,10 @@ public class MainActivity extends Activity {
             if (result == RESULT_OK && data != null && data.getData() != null) keepFolder(data.getData());
             return;
         }
+        if (request == PICK_AUDIO_FOLDER) {
+            if (result == RESULT_OK && data != null && data.getData() != null) keepAudioFolder(data.getData());
+            return;
+        }
         if (request != PICK_VIDEO || picker == null) return;
         if (forClips) {
             Uri[] clips = result == RESULT_OK && data != null ? all(data) : null;
@@ -160,7 +172,7 @@ public class MainActivity extends Activity {
             return;
         }
         Uri uri = result == RESULT_OK && data != null ? data.getData() : null;
-        if (uri != null && forVideo) {
+        if (uri != null && forVideo && !forSound) {
             keepVideo(uri);
             chosen = uri;
         }
@@ -168,12 +180,31 @@ public class MainActivity extends Activity {
         picker = null;
     }
 
+    /** The folder for audio stays writable after a restart. Music may use the same folder, so a right is never given back here. */
+    private void keepAudioFolder(Uri folder) {
+        try {
+            getContentResolver().takePersistableUriPermission(folder, Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+        } catch (SecurityException e) {
+            tell("onAudioFolder", object("error", "the phone does not let the app write there"));
+            return;
+        }
+        getPreferences(MODE_PRIVATE).edit().putString("audio", folder.toString()).apply();
+        tell("onAudioFolder", new JSONObject());
+    }
+
+    /** Where audio is saved, or null when none is chosen or the app may not write there any more. */
+    private Uri audioFolder() {
+        String s = getPreferences(MODE_PRIVATE).getString("audio", null);
+        if (s != null) for (UriPermission p : getContentResolver().getPersistedUriPermissions()) if (p.isWritePermission() && p.getUri().toString().equals(s)) return p.getUri();
+        return null;
+    }
+
     /** The music folder stays readable after a restart. The app can read this folder and nothing else on the phone. */
     private void keepFolder(Uri folder) {
         Uri old = musicFolder();
         try {
             getContentResolver().takePersistableUriPermission(folder, Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            if (old != null && !old.equals(folder)) getContentResolver().releasePersistableUriPermission(old, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            if (old != null && !old.equals(folder) && !old.equals(audioFolder())) getContentResolver().releasePersistableUriPermission(old, Intent.FLAG_GRANT_READ_URI_PERMISSION);
         } catch (SecurityException ignored) {
             // the new folder then works until the app is closed; an old one may be gone already
         }
@@ -230,6 +261,10 @@ public class MainActivity extends Activity {
         try (Cursor c = getContentResolver().query(uri, new String[] {OpenableColumns.DISPLAY_NAME}, null, null, null)) {
             return c != null && c.moveToFirst() ? c.getString(0) : "";
         }
+    }
+
+    private File reelFile() {
+        return new File(getCacheDir(), "reel.mp4");
     }
 
     /** A file of a project: its work (.json), what the list shows (.card) or a copy of its video (.video). */
@@ -322,6 +357,7 @@ public class MainActivity extends Activity {
             }
             forVideo = wanted(params).startsWith("video");
             forClips = clips;
+            forSound = params.getAcceptTypes().length > 1;                 // only its sound is wanted, once: no right to it is kept
             if (forVideo && openGallery(clips)) return true;
             // This picker, unlike the simpler one, lets the app open the same video again later.
             Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(wanted(params)).putExtra(Intent.EXTRA_ALLOW_MULTIPLE, clips)
@@ -376,6 +412,7 @@ public class MainActivity extends Activity {
                     if (song == null) throw new IOException("no such song");
                     return new WebResourceResponse("application/octet-stream", null, song);
                 }
+                if (u.getPath().equals(REEL)) return new WebResourceResponse("application/octet-stream", null, new FileInputStream(reelFile()));
                 if (u.getPath().startsWith(PROJECT)) return new WebResourceResponse("application/octet-stream", null, new FileInputStream(project(u.getPath().substring(PROJECT.length()), ".video")));
                 return new WebResourceResponse(type(u.getPath()), "utf-8", getAssets().open("web" + u.getPath()));
             } catch (IOException e) {
@@ -419,6 +456,7 @@ public class MainActivity extends Activity {
         private final File temp = new File(getCacheDir(), "saving.mp4");
         private RandomAccessFile out;
         private Uri saved;
+        private String savedType = "video/mp4";
 
         /**
          * Makes the video of a project ready. "file": the next request for a file gets it. "copy": the page can load it from
@@ -674,6 +712,7 @@ public class MainActivity extends Activity {
                 ready.put("is_pending", 0);
                 getContentResolver().update(uri, ready, null, null);
                 saved = uri;
+                savedType = "video/mp4";
                 discard();
                 return null;
             } catch (IOException | RuntimeException e) {
@@ -696,9 +735,114 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void share() {
             if (saved == null) return;
-            Intent i = new Intent(Intent.ACTION_SEND).setType("video/mp4").putExtra(Intent.EXTRA_STREAM, saved)
+            Intent i = new Intent(Intent.ACTION_SEND).setType(savedType).putExtra(Intent.EXTRA_STREAM, saved)
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            startActivity(Intent.createChooser(i, "Share video"));
+            startActivity(Intent.createChooser(i, savedType.startsWith("video") ? "Share video" : "Share audio"));
+        }
+
+        /** Opens the folder picker for audio. onAudioFolder is called when a folder was chosen. */
+        @JavascriptInterface
+        public String audioPick() {
+            try {
+                startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION), PICK_AUDIO_FOLDER);
+                return null;
+            } catch (ActivityNotFoundException e) {
+                return reason(e);
+            }
+        }
+
+        /** Where audio is saved: {name, place}, or {} when no folder is chosen. */
+        @JavascriptInterface
+        public String audioFolder() {
+            Uri tree = MainActivity.this.audioFolder();
+            if (tree == null) return "{}";
+            String id = DocumentsContract.getTreeDocumentId(tree), path = id.substring(id.indexOf(':') + 1), root = id.startsWith("primary:") ? "Phone" : "Memory card";
+            int cut = path.lastIndexOf('/');
+            return object("name", path.isEmpty() ? root : path.substring(cut + 1), "place", path.isEmpty() ? "" : cut < 0 ? root : root + ", " + path.substring(0, cut).replace("/", ", ")).toString();
+        }
+
+        /** Puts what begin() and write() made in the chosen folder. Android adds a number when the name is taken. Returns {name} or {error}. */
+        @JavascriptInterface
+        public String audioSave(String name) {
+            Uri tree = MainActivity.this.audioFolder(), uri = null;
+            try {
+                out.close();
+                out = null;
+                if (tree == null) throw new IOException("the folder may not be used any more. Choose it again");
+                String mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substring(name.lastIndexOf('.') + 1));
+                if (mime == null) mime = "application/octet-stream";
+                uri = DocumentsContract.createDocument(getContentResolver(), DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree)), mime, name);
+                if (uri == null) throw new IOException("the folder refused the file");
+                try (InputStream from = new FileInputStream(temp); OutputStream to = getContentResolver().openOutputStream(uri)) {
+                    if (to == null) throw new IOException("the folder refused the file");
+                    byte[] buf = new byte[1 << 20];
+                    for (int n; (n = from.read(buf)) > 0; ) to.write(buf, 0, n);
+                }
+                String real = nameOf(uri);
+                saved = uri;
+                savedType = mime.startsWith("audio/") ? mime : "audio/*";
+                discard();
+                return object("name", real == null || real.isEmpty() ? name : real).toString();
+            } catch (IOException | RuntimeException e) {
+                Log.w("MobileReelStudio", e);
+                try {
+                    if (uri != null) DocumentsContract.deleteDocument(getContentResolver(), uri);
+                } catch (Exception ignored) {                              // FileNotFoundException too, which the old build tools do not know of
+                    // the unfinished file stays then
+                }
+                return object("error", e instanceof IllegalArgumentException ? "the folder is not there any more. Choose it again" : reason(e)).toString();
+            }
+        }
+
+        /** What was copied last, because Android does not let the page itself read it. */
+        @JavascriptInterface
+        public String paste() {
+            ClipData copied = ((ClipboardManager) getSystemService(CLIPBOARD_SERVICE)).getPrimaryClip();
+            CharSequence text = copied == null || copied.getItemCount() == 0 ? null : copied.getItemAt(0).coerceToText(MainActivity.this);
+            return text == null ? "" : text.toString();
+        }
+
+        /** Gets a reel. The page hears about it through onReel, and then loads REEL. */
+        @JavascriptInterface
+        public void reel(final String link) {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    if (reel != null) reel.stop();
+                    try {
+                        reel = new Reel(MainActivity.this, reelFile(), new Reel.Listener() {
+                            @Override
+                            public void part(double part) {
+                                tell("onReel", object("part", part));
+                            }
+
+                            @Override
+                            public void ready(String by) {
+                                tell("onReel", object("ready", true, "by", by));
+                            }
+
+                            @Override
+                            public void failed(String why) {
+                                tell("onReel", object("error", why));
+                            }
+                        });
+                        reel.start(link);
+                    } catch (IOException | RuntimeException e) {
+                        Log.w("MobileReelStudio", e);
+                        tell("onReel", object("error", reason(e)));
+                    }
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void reelStop() {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    if (reel != null) reel.stop();
+                }
+            });
         }
 
         @JavascriptInterface
@@ -718,7 +862,7 @@ public class MainActivity extends Activity {
             return packs.get(kind).ready();
         }
 
-        /** Opens the download in the phone's browser, because this app itself has no internet access. */
+        /** Opens the download in the phone's browser, because this app itself uses the internet for nothing but reels. */
         @JavascriptInterface
         public String packGet(String kind) {
             try {

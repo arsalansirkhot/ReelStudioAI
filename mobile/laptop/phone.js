@@ -9,10 +9,10 @@
     if (r.status !== 200) throw new Error(`the laptop side failed: ${r.responseText || r.status}`);
     return JSON.parse(r.responseText);
   };
-  const names = ['projects', 'keep', 'keepCard', 'kept', 'own', 'ownClips', 'gather', 'drop', 'musicPick', 'musicList', 'begin', 'write', 'finish', 'discard', 'share', 'where', 'packReady', 'packGet', 'packOpen', 'packRemove', 'hear', 'hearDone'];
+  const names = ['projects', 'keep', 'keepCard', 'kept', 'own', 'ownClips', 'gather', 'drop', 'musicPick', 'musicList', 'begin', 'write', 'finish', 'discard', 'share', 'where', 'packReady', 'packGet', 'packOpen', 'packRemove', 'hear', 'hearDone', 'audioPick', 'audioFolder', 'audioSave', 'reel', 'reelStop'];
   window.Phone = Object.fromEntries(names.map((n) => [n, (...a) => ask(n, ...a)]));
   let same = null;
-  Object.assign(window.Phone, { awake() {}, restarted: () => false, again(id) { same = id; } });
+  Object.assign(window.Phone, { awake() {}, restarted: () => false, again(id) { same = id; }, laptop: true, reelAddress: () => `/reel?token=${token}` });
   new EventSource(`/events?token=${token}`).onmessage = ({ data }) => { const [name, what] = JSON.parse(data); window[name]?.(what); };
 
   const fileOf = async (v, more) => new File([await (await fetch(`/video?token=${token}&${v.id}${more}`)).blob()], v.name, { type: v.type, lastModified: v.time });
