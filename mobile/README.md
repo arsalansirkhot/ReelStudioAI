@@ -1,0 +1,36 @@
+# MobileReelStudio
+
+A separate Android app (Android 10 or newer): clean noise, steady shaky video, make parts black and white, remove pauses, remove repeats, zoom on sentences, follow a script, show subtitles and punch words, choose the shape, add an opening effect, an end card and music, save to the gallery. Everything runs on the phone, and the app has no internet permission.
+
+- `web/`: the app's screens and logic. `picture.js` keeps the preview picture with the sound, `text.js` draws subtitles and punch words, `script.js` lines the script up with the voice, `dsp.js` is the sound analysis, `export.js` writes the MP4, `timeline.js` draws the timeline and handles touches on it, `app.js` is the screen.
+- `android/`: a small shell that shows those pages, opens the video picker and saves to the gallery.
+- `build.sh`: builds the APK. The third-party parts are downloaded by npm with fixed versions, not stored here.
+
+Third-party parts: Poppins, Anton and Figtree fonts (OFL), eSpeak NG (GPL-3.0, reads the script so it can be lined up with the voice), DeepFilterNet3 (MIT/Apache-2.0), Robust Video Matting (GPL-3.0, cuts the person out for the opening words), ONNX Runtime Web (MIT), handwriting fonts (OFL and Apache-2.0), Mediabunny and its AAC encoder (MPL-2.0, the encoder contains FFmpeg code).
+
+## Transcribing
+
+`Speech.java` runs the speech engines on the phone with sherpa-onnx (`build.sh` fetches the library). Kokni and Hindi use AI4Bharat's IndicConformer 600M (MIT), one 659 MB file for each; Kokni uses the Marathi one, the nearest language it knows. English uses OpenAI's Whisper large-v3-turbo. None of these files are in the app: the person downloads one in the browser, once, and picks it in the app, so the app still needs no internet permission. `web/transcript.js` turns the result into English letters, takes the script's spelling for words that were heard (`spellFromScript`; it never adds or replaces a sentence, because people do not say their script word for word), learns spellings from corrections, and breaks lines. `timeWords` in `web/script.js` finds when each word is said. `web/words.js` spells words the person's way: from a private words file they load (never in this repository), from the corrections they make (`lessons`), and for English words from `web/english.js`.
+
+Kokni and Hindi can also be put into English. This uses another download, Whisper large-v3 (1.1 GB). Its Hindi is good; its Kokni is often wrong and needs checking.
+
+## Projects
+
+Every video is a project. `web/keep.js` writes its choices down 0.2 s after each change, through the Android side into `files/projects/ID.json` (the old file is replaced only once the new one is complete), and what took long to work out into the browser's database. The start screen lists the projects; Android keeps the right to read each project's video. Work kept by versions before 2.6 becomes the first project.
+
+## Hook, outro and music
+
+These follow the desktop app's Visual hook, Outro and Add audio pages. `web/hook.js` draws the opening and the end card, for the preview and the saved video alike. For the opening words, `web/cutout.js` cuts the person out of the first seconds in the background, and `drawPerson` in `export.js` puts them in front of the words. `web/music.js` mixes the music under the voice and makes the hook's two sounds itself; the desktop app's own shutter, which is not in this repository, can come with the private words file. The person picks a music folder once; Android then lets the app read that folder and nothing else, so no permission is needed.
+
+## Stabilising
+
+`web/steady.js` follows about 130 points from frame to frame, works out how the camera moved, and finds a smooth way through that movement that stays within the chosen crop. The whole video gets one fixed crop, the smallest that hides every edge. `steadied` draws a frame with its own correction, in the preview and in the saved video.
+
+## Keeping the work
+
+`web/keep.js` writes the choices to a file a moment after every change, and keeps the cleaned sound and the measured shake in the browser's database. On the next start the page offers Continue: Android remembers the video and hands it over without showing the picker. If Android stops the page, for example when memory runs out, `onRenderProcessGone` starts it again. The sound of the edit is mixed in `web/mixwork.js`, away from the screen, and only once after the last move of a slider.
+
+## Trying a version on a laptop
+`laptop/` runs the same page in a phone-sized Chrome or Edge window on Windows; `phone.py` does what the Android side does
+(files, music folder, saving, keeping work, speech to text). After `build.sh`, `laptop/pack.sh NAME` makes the zip.
+Finished videos go into the folder `Final` next to `app`. `laptop/latest.json` names the newest zip and its SHA-256, and the laptop version fetches it by itself when it starts.
