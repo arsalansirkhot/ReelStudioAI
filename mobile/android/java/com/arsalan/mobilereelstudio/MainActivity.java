@@ -322,6 +322,7 @@ public class MainActivity extends Activity {
             }
             forVideo = wanted(params).startsWith("video");
             forClips = clips;
+            if (forVideo && openGallery(clips)) return true;
             // This picker, unlike the simpler one, lets the app open the same video again later.
             Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(wanted(params)).putExtra(Intent.EXTRA_ALLOW_MULTIPLE, clips)
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
@@ -332,6 +333,23 @@ public class MainActivity extends Activity {
                 return false;
             }
             return true;
+        }
+    }
+
+    /**
+     * Shows the phone's own gallery picker with the videos and albums. It needs no permission, and the app may keep the
+     * right to read what was chosen, as with the file picker. False on phones without it; they get the file picker.
+     */
+    private boolean openGallery(boolean several) {
+        // MediaStore.ACTION_PICK_IMAGES and EXTRA_PICK_IMAGES_MAX, by value because they are newer than the build tools.
+        Intent i = new Intent("android.provider.action.PICK_IMAGES").setType("video/*")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        if (several) i.putExtra("android.provider.extra.PICK_IMAGES_MAX", 50);   // Android refuses more than 100
+        try {
+            startActivityForResult(i, PICK_VIDEO);
+            return true;
+        } catch (ActivityNotFoundException e) {
+            return false;
         }
     }
 

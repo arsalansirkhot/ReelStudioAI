@@ -1060,6 +1060,9 @@ async function readText(file) {
 }
 
 // ---------------------------------------------------------------- opening a video
+/** Android's gallery gives a number in place of the file's name. Those numbers go up in the order of recording. */
+const isNumber = (name) => /^\d+(\.\w+)?$/.test(name);
+const today = () => new Date().toLocaleDateString([], { day: 'numeric', month: 'long' });
 const signature = (f) => `${f.name}|${f.size}`;
 /** Saved choices, also from an older version of the app that did not have all of them. */
 function filled(saved) {
@@ -1074,7 +1077,7 @@ function keepNow() {
   if (!V?.ready) return;
   const edit = V.project + JSON.stringify([S, [...seen]]);
   if (P.playing && edit === keptEdit) return;
-  const text = JSON.stringify({ of: V.of, name: V.name, ...(V.clips && { clips: V.clips.map(({ id, name, size, from }) => ({ id, name, size, from })) }), S, pos: P.only ? P.back : P.pos, seen: [...seen] });
+  const text = JSON.stringify({ of: V.of, name: V.name, ...(V.clips && { clips: V.clips.map(({ id, name, size, from, duration }) => ({ id, name, size, from, duration })) }), S, pos: P.only ? P.back : P.pos, seen: [...seen] });
   if (text === keptText) return;
   try {
     keepWork(V.project, text);
@@ -1154,7 +1157,7 @@ async function load(file, card, work) {
     if (peak < 0.001) throw new Error('The sound in this video is silent, so there are no pauses to find.');
     P.stop(); keepNow();
     letGo();
-    card ??= { id: newProject(), name: file.name.replace(/\.[^.]*$/, '') };
+    card ??= { id: newProject(), name: isNumber(file.name) ? `Video, ${today()}` : file.name.replace(/\.[^.]*$/, '') };
     phone?.own?.(card.id);
     V = { ...src, of: signature(file), name: file.name, project: card.id, card, raw, db, peaks, lufs, peak, cleaned: {}, repeats: [], thumbs: [], url: URL.createObjectURL(file) };
     V.lay = layOf(V, V.url);
@@ -1287,7 +1290,8 @@ function openBoard() {
 function addClips(files) {
   const mine = board, known = new Set(mine.list.map(signature)), fresh = files.filter((f) => !known.has(signature(f)));
   if (fresh.length < files.length) toast(files.length - fresh.length === 1 ? 'One clip was in the list already.' : 'Some clips were in the list already.');
-  fresh.sort((a, b) => a.lastModified - b.lastModified || byName.compare(a.name, b.name));
+  const numbers = fresh.every((f) => isNumber(f.name));
+  fresh.sort((a, b) => (numbers ? 0 : a.lastModified - b.lastModified) || byName.compare(a.name, b.name));
   for (const file of fresh) mine.list.push({ id: `c${newProject()}${mine.list.length}`, name: file.name, size: file.size, file, talk: false, state: 'waiting' });
   drawBoard();
   mine.work = (mine.work || Promise.resolve()).then(async () => {          // one after the other, so the phone keeps up
@@ -1366,7 +1370,7 @@ $('clipsBack').onclick = () => {
 };
 $('clipsGo').onclick = async () => {
   const list = board.list.filter((c) => c.state === 'ready'), order = list.map(({ id, talk }) => ({ id, talk })), fresh = list.filter((c) => !board.fresh && !V.clips.some((o) => o.id === c.id));
-  if (board.fresh) return makeVlog(list, { id: board.id, name: `Vlog, ${new Date().toLocaleDateString([], { day: 'numeric', month: 'long' })}` }, null);
+  if (board.fresh) return makeVlog(list, { id: board.id, name: `Vlog, ${today()}` }, null);
   const who = (o) => o.filter((x) => x.talk).map((x) => x.id).sort().join(), other = who(order) !== who(S.clips), before = S;
   if (JSON.stringify(order) === JSON.stringify(S.clips)) return $('clipsBack').click();
   /** Without a clip, the B-roll made from it goes too. */
@@ -1454,7 +1458,7 @@ async function claim(files) {
   for (const f of files) { const c = want.find((x) => !have.has(x.id) && x.size === f.size); if (c) have.set(c.id, f); }
   const lost = want.filter((c) => !have.has(c.id));
   if (lost.length) {
-    $('startMsg').textContent = `${lost.length === want.length ? 'The clips' : lost.length === 1 ? 'One clip' : `${lost.length} clips`} of “${p.name}” could not be opened by ${lost.length === 1 ? 'itself' : 'themselves'}. Choose ${lost.length === 1 ? 'it' : 'them'} once, and your edits come back: ${lost.map((c) => c.name).join(', ')}.`;
+    $('startMsg').textContent = `${lost.length === want.length ? 'The clips' : lost.length === 1 ? 'One clip' : `${lost.length} clips`} of “${p.name}” could not be opened by ${lost.length === 1 ? 'itself' : 'themselves'}. Choose ${lost.length === 1 ? 'it' : 'them'} once, and your edits come back: ${lost.map((c) => (isNumber(c.name) ? (c.duration ? `the clip of ${minutes(c.duration)}` : `a clip of ${Math.round(c.size / 1e6)} MB`) : c.name)).join(', ')}.`;
     $('find').hidden = false; $('find').onclick = () => { claiming = mine; askClips(); };
     return;
   }
@@ -1829,7 +1833,7 @@ function open(f) {
   if (!mine) return load(f);
   const work = keptWork(mine.id);
   if (!work) { $('startMsg').textContent = 'The edits of this project could not be read.'; return; }
-  if (work.of.split('|').pop() !== String(f.size)) { opened = mine; $('startMsg').textContent = `This is not the video of “${mine.name}”. That one is called ${work.name}. Tap the project to choose again.`; return; }
+  if (work.of.split('|').pop() !== String(f.size)) { opened = mine; $('startMsg').textContent = `This is not the video of “${mine.name}”. ${isNumber(work.name) ? '' : `That one is called ${work.name}. `}Tap the project to choose again.`; return; }
   load(f, { ...mine }, work);
 }
 $('play').onclick = () => { if (P.playing || P.again) { P.stop(); P.show(true); } else P.start(); };
