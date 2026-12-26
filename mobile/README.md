@@ -33,4 +33,4 @@ These follow the desktop app's Visual hook, Outro and Add audio pages. `web/hook
 ## Trying a version on a laptop
 `laptop/` runs the same page in a phone-sized Chrome or Edge window on Windows; `phone.py` does what the Android side does
 (files, music folder, saving, keeping work, speech to text). After `build.sh`, `laptop/pack.sh NAME` makes the zip.
-Finished videos go into the folder `Final` next to `app`. `laptop/latest.json` names the newest zip and its SHA-256, and the laptop version fetches it by itself when it starts.
+`laptop/latest.json` names the newest zip and its SHA-256, and the laptop version fetches it by itself when it starts.
