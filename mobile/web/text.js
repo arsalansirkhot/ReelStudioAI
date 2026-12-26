@@ -50,32 +50,34 @@ export function shift(list, id, part, by, total) {
   return out;
 }
 
+/** stops: moments where something else begins, such as B-roll on its own. No text runs over one. */
+const stopAfter = (stops, t) => stops.find((s) => s > t + 0.02) ?? Infinity;
 /** Subtitles of a few words each, never running over from one sentence into the next. */
-export function subtitlePlan(script, keep, { count, plain, times = {} }) {
+export function subtitlePlan(script, keep, { count, plain, times = {}, stops = [] }) {
   const groups = [];
   for (const w of spoken(script, keep)) {
     const g = groups[groups.length - 1];
-    if (g && g.group === w.group && g.words.length < count) g.words.push(w); else groups.push({ group: w.group, words: [w] });
+    if (g && g.group === w.group && g.words.length < count && w.from < stopAfter(stops, g.words[0].from)) g.words.push(w); else groups.push({ group: w.group, words: [w] });
   }
   return byHand(groups.map((g, i) => {
     const from = g.words[0].from, end = g.words[g.words.length - 1].to + 0.25, next = groups[i + 1]?.words[0].from ?? totalOf(keep);
     const text = g.words.map((w) => (plain ? bare(w.text).toLowerCase() : w.text)).join(' ');
-    return { id: nameOf(g.words[0], g.words[g.words.length - 1]), line: g.words[0].line, text, said: g.words.map((w) => [w.from, w.to]), from, to: next - end < 0.6 ? next : end };
+    return { id: nameOf(g.words[0], g.words[g.words.length - 1]), line: g.words[0].line, text, said: g.words.map((w) => [w.from, w.to]), from, to: Math.min(next - end < 0.6 ? next : end, stopAfter(stops, from)) };
   }), times, keep);
 }
 
 /** Chosen words that follow each other become one punch text, up to about 20 letters. */
-export function punchPlan(script, keep, chosen, places, home, times = {}) {
+export function punchPlan(script, keep, chosen, places, home, times = {}, stops = []) {
   const out = [];
   for (const w of spoken(script, keep)) {
     if (!chosen.includes(w.key)) continue;
     const p = out[out.length - 1], text = bare(w.text).toUpperCase();
-    if (p && p.group === w.group && p.last === w.k - 1 && p.text.length + text.length < 20) { p.text += ` ${text}`; p.last = w.k; p.end = w.to; p.id = nameOf(p.first, w); p.keys.push(w.key); }
+    if (p && p.group === w.group && p.last === w.k - 1 && w.from < stopAfter(stops, p.from) && p.text.length + text.length < 20) { p.text += ` ${text}`; p.last = w.k; p.end = w.to; p.id = nameOf(p.first, w); p.keys.push(w.key); }
     else out.push({ key: w.key, keys: [w.key], first: w, id: nameOf(w, w), group: w.group, last: w.k, text, from: w.from, end: w.to });
   }
   return byHand(out.map((p, i) => ({
     id: p.id, key: p.key, keys: p.keys, text: p.text, from: p.from, at: places[p.key] || home,
-    to: Math.min(Math.max(p.end + 0.2, p.from + 0.6), out[i + 1]?.from ?? Infinity, totalOf(keep)),
+    to: Math.min(Math.max(p.end + 0.2, p.from + 0.6), out[i + 1]?.from ?? Infinity, totalOf(keep), stopAfter(stops, p.from)),
   })), times, keep);
 }
 

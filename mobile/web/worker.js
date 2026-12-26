@@ -1,4 +1,4 @@
-import { CLEANING, FRAME, RATE, peaks, pieces, to16k, levels, speechThreshold, findRepeats, denoise, finishVoice, loudness } from './dsp.js';
+import { CLEANING, FRAME, RATE, peaks, pieces, to16k, levels, speechThreshold, findRepeats, denoise, engineOutput, finishVoice, loudness } from './dsp.js';
 import { createVoice, matchScript, readAloud, sentences, timeWords } from './script.js';
 import { isEnglish, roman, spellFromScript, splitLines, unstick } from './transcript.js';
 import { wordsOf } from './text.js';
@@ -65,6 +65,22 @@ const jobs = {
       from = k + 1;
     }
     return { lines };
+  },
+  /** How much of the sound someone talks, 0 to 1: the noise engine keeps a voice and takes the sea, wind and traffic away. */
+  async talks({ pcm }) {
+    const most = 6 * RATE, step = 3 * RATE, places = [];
+    for (let a = 0; !a || a + most <= pcm.length; a += step) { let s = 0; for (let i = a; i < Math.min(pcm.length, a + most); i += 7) s += pcm[i] * pcm[i]; places.push([a, s]); }
+    const picked = places.sort((x, y) => y[1] - x[1]).filter(([a], i, all) => !all.slice(0, i).some(([b]) => Math.abs(a - b) < most)).slice(0, 2), engine = await DeepFilter.create({ attenuationLimit: 100 });
+    try {
+      let best = 0;
+      for (const [a] of picked) {
+        const x = pcm.slice(a, a + most), was = levels(x), is = levels(engineOutput(x, engine));
+        let n = 0;
+        for (let i = 0; i < is.length; i++) if (is[i] > -48 && is[i] > was[i] - 6) n++;
+        best = Math.max(best, n / Math.max(150, is.length));
+      }
+      return best;
+    } finally { engine.destroy(); }
   },
   analyse: ({ pcm }) => ({ db: levels(pcm), peaks: peaks(pcm), lufs: loudness(pcm) }),
   repeats: ({ pcm, db, limit }, tick) => findRepeats(pcm, db, { limit, onProgress: tick }),

@@ -17,10 +17,9 @@ export function keepCard(card) { const text = JSON.stringify(card); if (!onPhone
 export const keptWork = (id) => read(onPhone ? phone.kept(id) : localStorage.getItem(`work:${id}`));
 export async function dropProject(id) {
   if (onPhone) phone.drop(id); else for (const k of ['work', 'card']) localStorage.removeItem(`${k}:${id}`);
-  await use('readwrite', (s) => { for (const name of PARTS) s.delete(`${id}|${name}`); });
+  await use('readwrite', (s) => { s.delete(IDBKeyRange.bound(`${id}|`, `${id}|\uffff`)); });
 }
 
-const PARTS = ['clean', 'shake', 'light'];
 const open = () => new Promise((ok, no) => {
   const r = indexedDB.open('work', 1);
   r.onupgradeneeded = () => r.result.createObjectStore('parts');
@@ -46,6 +45,6 @@ export async function keptPart(id, name, of) {
 }
 /** The light copies are the largest part. Only the last few projects keep theirs; for the others it is made again. */
 export async function trimParts(ids) {
-  const keys = await use('readonly', (s) => s.getAllKeys()) || [], gone = keys.filter((k) => k.endsWith('|light') && !ids.slice(0, 8).includes(k.split('|')[0]));
+  const keys = await use('readonly', (s) => s.getAllKeys()) || [], gone = keys.filter((k) => k.split('|')[1]?.startsWith('light') && !ids.slice(0, 8).includes(k.split('|')[0]));
   if (gone.length) await use('readwrite', (s) => { for (const k of gone) s.delete(k); });
 }

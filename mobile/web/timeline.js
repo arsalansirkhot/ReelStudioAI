@@ -3,11 +3,11 @@
 import { outToSrc, srcToOut, totalOf } from './dsp.js';
 import { turning } from './frame.js';
 
-const C = { ground: '#0b0b0c', soft: '#b3b1ad', sound: '#5cc4a8', band: '#15302a', gone: '#7a3a35', goneBand: '#241414', red: '#e5342b', sub: '#ece6d8', music: '#2f4c78', card: '#fdfdfd', subInk: '#2a2519', ink: '#f6f5f3', grip: '#77736c' };
+const C = { ground: '#0b0b0c', soft: '#b3b1ad', sound: '#5cc4a8', band: '#15302a', gone: '#7a3a35', goneBand: '#241414', red: '#e5342b', sub: '#ece6d8', music: '#2f4c78', card: '#fdfdfd', subInk: '#2a2519', ink: '#f6f5f3', grip: '#77736c', over: '#1c3450', overInk: '#7db8ff', alone: '#5cc4a8' };
 const GRIP = 16;                                                           // width of a handle, drawn outside its box
 
 export class Timeline {
-  /** data(): {lane, keep, plan, peaks, text, sel, pick, thumbs, turn, tail (seconds of end card), hook (seconds), song (name), mono (parts)}. on: what to do when something is touched. */
+  /** data(): {lane, keep, plan, peaks, text, sel, pick, thumbs, turn, tail (seconds of end card), hook (seconds), song (name), mono (parts), vlog, and for a vlog top, alones (B-roll) and clips}. on: what to do when something is touched. */
   constructor(canvas, data, on) {
     this.c = canvas; this.data = data; this.on = on; this.at = 0; this.pps = 62; this.fingers = new Map(); this.grip = null;
     canvas.onpointerdown = (e) => this.down(e);
@@ -20,14 +20,16 @@ export class Timeline {
   /** Heights of the rows. The text rows are only there when there is text. */
   rows() {
     const low = matchMedia('(min-aspect-ratio: 13/10)').matches, { text } = this.data(), pic = low ? 44 : 52, wave = low ? 32 : 42;
-    const r = { ruler: 20, pic: [22, pic], wave: [26 + pic, wave] };
-    let y = 26 + pic + wave + 6;
+    const d = this.data(), up = d.vlog ? 36 : 0, r = { ruler: 20, pic: [22 + up, pic], wave: [26 + up + pic, wave] };
+    if (up) r.over = [22, 32];
+    let y = 26 + up + pic + wave + 6;
     for (const kind of ['sub', 'punch']) if (this.list(text, kind)?.length) { r[kind] = [y, 28]; y += 32; }
     if (this.data().song) { r.music = [y, 24]; y += 28; }
     r.height = y;
     return r;
   }
-  list(text, kind) { return kind === 'sub' ? text?.subs : text?.punches; }
+  list(text, kind) { return kind === 'sub' ? text?.subs : kind === 'punch' ? text?.punches : kind === 'over' ? this.data().top : this.data().alones; }
+  nameOf(src) { const { clips } = this.data(); return `Clip ${clips.findLastIndex((c) => src >= c.from - 1e-6) + 1}`; }
 
   x(laneTime) { return this.w / 2 + (laneTime - this.at) * this.pps; }
   /** A moment of the edited video. ends: the moment closes something, so it belongs to the part before a cut. */
@@ -85,9 +87,8 @@ export class Timeline {
     if (this.top?.of !== d.peaks) this.top = { of: d.peaks, db: 20 * Math.log10(d.peaks.reduce((a, b) => Math.max(a, b), 1e-3)) };
     const kept = (t) => !whole || d.keep.some(([a, b]) => t >= a && t < b);
     if (whole) {                                                           // what is cut looks cut
-      let from = 0;
       g.fillStyle = C.goneBand;
-      for (const [a, b] of [...d.keep, [total, total]]) { if (a > from) g.fillRect(this.x(from), wy, (a - from) * this.pps, wh); from = b; }
+      for (const [a, b] of this.gone(d)) g.fillRect(this.x(a), wy, (b - a) * this.pps, wh);
     }
     const pitch = 4 / this.pps;
     g.lineWidth = 2.4; g.lineCap = 'round';
@@ -104,9 +105,8 @@ export class Timeline {
       g.strokeStyle = cut ? C.gone : C.sound; g.stroke();
     }
     if (whole) {
-      let from = 0;
       g.fillStyle = 'rgb(11 11 12 / .72)';
-      for (const [a, b] of [...d.keep, [total, total]]) { if (a > from) g.fillRect(this.x(from), py, (a - from) * this.pps, ph); from = b; }
+      for (const [a, b] of this.gone(d)) g.fillRect(this.x(a), py, (b - a) * this.pps, ph);
     } else {
       let o = 0;
       g.fillStyle = C.ground;
@@ -116,6 +116,7 @@ export class Timeline {
     }
 
     // The hook, the end card and the music
+    if (d.vlog) this.broll(g, d, r);
     const label = (text, x, y, ink) => { g.fillStyle = ink; g.font = '600 12px Figtree, sans-serif'; g.textAlign = 'left'; g.fillText(text, x, y); };
     if (d.hook) {
       const b = this.x(d.hook), from = this.x(0);
@@ -160,6 +161,44 @@ export class Timeline {
     g.fillStyle = '#fff'; g.beginPath(); g.roundRect(w / 2 - 1, 20, 2, h - 20, 1); g.fill();
   }
 
+  /** What is cut out of the lane, in the lane's own time. */
+  gone(d) {
+    const out = [];
+    let o = 0;
+    for (const [a, b] of d.lane) {
+      let from = a;
+      for (const [x, y] of [...d.keep.filter(([x, y]) => y > a && x < b).sort((p, q) => p[0] - q[0]), [b, b]]) { if (x > from) out.push([o + from - a, o + x - a]); from = Math.max(from, y); }
+      o += b - a;
+    }
+    return out;
+  }
+  /** Blue: B-roll on top of the talking, in its own row. Green: B-roll on its own, in line with the talking. */
+  broll(g, d, r) {
+    const [oy, oh] = r.over, tall = r.wave[0] + r.wave[1] - r.pic[0];
+    g.textBaseline = 'middle'; g.textAlign = 'left';
+    if (!d.top.length) {
+      const a = Math.max(2, this.x(0)), b = Math.min(this.w - 2, this.x(totalOf(d.lane)));
+      g.strokeStyle = C.over; g.lineWidth = 1.5; g.setLineDash([5, 4]); g.beginPath(); g.roundRect(a, oy + 1, Math.max(4, b - a), oh - 2, 7); g.stroke(); g.setLineDash([]);
+      if (b - a > 150) { g.fillStyle = C.overInk; g.font = '500 13px Figtree, sans-serif'; g.fillText('B-roll on top shows here', a + 10, oy + oh / 2 + 1); }
+    }
+    for (const [kind, list, y, h] of [['over', d.top, oy, oh], ['alone', d.alones, r.pic[0], tall]]) for (const it of list) {
+      const a = this.x(it.from), b = this.x(it.to), on = d.pick?.kind === kind && d.pick.id === it.id, ink = kind === 'over' ? C.overInk : C.alone;
+      if (b < -GRIP || a > this.w + GRIP) continue;
+      if (on) {
+        g.fillStyle = '#fff'; g.beginPath(); g.roundRect(a - GRIP, y - 1, b - a + 2 * GRIP, h + 2, 9); g.roundRect(a, y + 2, b - a, h - 4, 3); g.fill('evenodd');
+        g.fillStyle = C.grip; for (const e of [a - GRIP / 2, b + GRIP / 2]) g.fillRect(e - 1, y + h / 2 - 8, 2, 16);
+      }
+      g.save(); g.beginPath(); g.roundRect(a + 1, y + (on ? 2 : 0), Math.max(2, b - a - 2), h - (on ? 4 : 0), 6); g.clip();
+      if (kind === 'over') { g.fillStyle = C.over; g.fillRect(a, y, b - a, h); if (d.thumbs.length) this.picture(g, d, it.src + 0.05, a + 3, y + 3, 22, h - 6, 22.75); }
+      g.font = '600 12px Figtree, sans-serif';
+      const text = kind === 'over' ? this.nameOf(it.src) : `${this.nameOf(it.src)}, alone`, x = kind === 'over' ? Math.max(a + 32, 8) : Math.max(a, 0) + 6;
+      if (kind === 'alone') { g.fillStyle = C.ground; g.fillRect(x - 6, r.pic[0] + r.pic[1] - 18, g.measureText(text).width + 14, 18); }
+      g.fillStyle = kind === 'over' ? '#fff' : ink; g.fillText(text, x + 1, kind === 'over' ? y + h / 2 + 1 : r.pic[0] + r.pic[1] - 8);
+      g.restore();
+      if (!on) { g.strokeStyle = ink; g.lineWidth = kind === 'over' ? 1.5 : 2.5; g.beginPath(); g.roundRect(a + 1.5, y + 1, Math.max(2, b - a - 3), h - 2, 6); g.stroke(); }
+    }
+  }
+
   picture(g, d, src, x, y, w, h, show) {
     let lo = 0, hi = d.thumbs.length - 1;
     while (lo < hi) { const m = (lo + hi + 1) >> 1; if (d.thumbs[m].t <= src) lo = m; else hi = m - 1; }
@@ -174,7 +213,8 @@ export class Timeline {
   /** The text under the finger: {kind, id, part} where part is from, to or move. */
   textAt(x, y) {
     const d = this.data(), r = this.rows();
-    for (const kind of ['sub', 'punch']) {
+    if (d.vlog) r.alone = [r.pic[0] + 6, r.wave[0] + r.wave[1] - r.pic[0] - 12];
+    for (const kind of ['sub', 'punch', 'over', 'alone']) {
       if (!r[kind] || y < r[kind][0] - 5 || y > r[kind][0] + r[kind][1] + 5) continue;
       const list = this.list(d.text, kind), chosen = d.pick?.kind === kind && list.find((i) => i.id === d.pick.id);
       if (chosen) {
@@ -205,24 +245,24 @@ export class Timeline {
       if (far[i] < 26) { this.grip = { kind: 'handle', i, off: this.xSrc(sel[i]) - x }; return; }
     }
     const hit = this.textAt(x, y);
-    if (hit && (hit.part !== 'move' || hit.chosen)) { this.grip = { kind: 'text', x, hit, moved: false }; return; }
+    if (hit && (hit.part !== 'move' || hit.chosen)) { this.grip = { kind: 'text', x, y, hit, moved: false }; return; }
     this.grip = { kind: 'slide', x, y, at: this.at, hit, moved: false, last: [[e.timeStamp, x]] };
     if (hit) this.hold = setTimeout(() => {                                // hold a text to pick it up straight away
-      this.on.pick({ kind: hit.kind, id: hit.id }); this.grip = { kind: 'text', x, hit, moved: false };
+      this.on.pick({ kind: hit.kind, id: hit.id }); this.grip = { kind: 'text', x, y, hit, moved: false };
     }, 350);
   }
   move(e) {
     const q = this.grip;
     if (!q || !this.fingers.has(e.pointerId)) return;
-    const [x] = this.spot(e);
+    const [x, y] = this.spot(e);
     this.fingers.set(e.pointerId, x);
     if (q.kind === 'stretch') {
       const [a, b] = this.fingers.values();
       this.stretch(q.pps * Math.max(20, Math.abs(a - b)) / q.apart); this.on.stretched();
     } else if (q.kind === 'handle') this.on.select(q.i, this.srcAt(x + q.off));
     else if (q.kind === 'text') {
-      if (Math.abs(x - q.x) > 4) q.moved = true;
-      if (q.moved) this.on.text(q.hit, (x - q.x) / this.pps);
+      if (Math.abs(x - q.x) > 4 || (Math.abs(y - q.y) > 14 && this.rows().over)) q.moved = true;
+      if (q.moved) this.on.text(q.hit, (x - q.x) / this.pps, y < this.rows().pic[0] - 4 ? 'over' : 'alone');
     } else if (q.kind === 'slide') {
       if (!q.moved && Math.abs(x - q.x) > 7) { q.moved = true; clearTimeout(this.hold); }
       if (!q.moved) return;

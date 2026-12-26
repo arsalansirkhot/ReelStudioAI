@@ -5,15 +5,17 @@ import { drawText } from './text.js';
 import { steadied } from './steady.js';
 import { evenOut } from './music.js';
 import { brightAt, drawHook, drawOutro, hookLength } from './hook.js';
+import { clipAt } from './vlog.js';
 import { drawBackdrop, filterAt, outputSize, place, turned, turning } from './frame.js';
 
-export async function openVideo(file) {
+/** mute: a clip without sound is fine too, as B-roll. */
+export async function openVideo(file, mute = false) {
   const input = new MB.Input({ source: new MB.BlobSource(file), formats: MB.ALL_FORMATS });
   const video = await input.getPrimaryVideoTrack(), audio = await input.getPrimaryAudioTrack();
   if (!video) throw new Error('This file has no picture. Choose a video.');
-  if (!audio) throw new Error('This video has no sound, so there is nothing to find pauses in.');
+  if (!audio && !mute) throw new Error('This video has no sound, so there is nothing to find pauses in.');
   if (!(await video.canDecode())) throw new Error(`This phone cannot read this video format (${await video.getCodec()}).`);
-  if (!(await audio.canDecode())) throw new Error(`This phone cannot read this sound format (${await audio.getCodec()}).`);
+  if (audio && !(await audio.canDecode())) throw new Error(`This phone cannot read this sound format (${await audio.getCodec()}).`);
   const stats = await video.computePacketStats(200);
   // Phones record at an uneven rate; the edit uses the nearest normal rate.
   const fps = [24, 25, 30, 50, 60].reduce((a, b) => (Math.abs(b - stats.averagePacketRate) < Math.abs(a - stats.averagePacketRate) ? b : a));
@@ -22,6 +24,7 @@ export async function openVideo(file) {
 
 /** Whole soundtrack as 48 kHz mono, placed by its timestamps so it stays lined up with the picture. */
 export async function readAudio(src, onProgress) {
+  if (!src.audio) return new Float32Array(Math.ceil(src.duration * RATE));
   const rate = await src.audio.getSampleRate(), size = Math.ceil(src.duration * rate) + 1;
   const sides = [new Float32Array(size), null];
   for await (const { buffer, timestamp } of new MB.AudioBufferSink(src.audio).buffers()) {
@@ -67,21 +70,52 @@ export async function openSong(blob) {
   };
 }
 
+// Every frame comes as {timestamp, paint(g, x, y, w, h), close()}, whether the source is one video or the clips of a vlog.
+// The clips stand one after another in time (from, to), and each one fills the vlog's picture, cropped where its shape differs.
+const filling = (draw, src, to) => (g, x, y, w, h) => {
+  const k = Math.max(to.width / src.width, to.height / src.height), dw = src.width * k / to.width * w, dh = src.height * k / to.height * h;
+  if (dw < w * 1.004 && dh < h * 1.004) return draw(g, x, y, w, h);
+  g.save(); g.beginPath(); g.rect(x, y, w, h); g.clip();
+  draw(g, x + (w - dw) / 2, y + (h - dh) / 2, dw, dh);
+  g.restore();
+};
+const shown = (frame, lay, src, to, from) => frame && { timestamp: frame.timestamp + from, paint: to ? filling(painter(frame, lay), src, to) : painter(frame, lay), close: () => frame.close() };
+/** The frames at these moments, in this order. */
+async function* framesAt(src, times) {
+  if (!src.clips) { const lay = await src.lay; for await (const f of new MB.VideoSampleSink(src.video).samplesAtTimestamps(times)) yield shown(f, lay, src, null, 0); return; }
+  for (let i = 0; i < times.length;) {
+    const c = clipAt(src.clips, times[i]), lay = await c.lay;
+    let j = i + 1;
+    while (j < times.length && times[j] > times[j - 1] && clipAt(src.clips, times[j]) === c) j++;
+    for await (const f of new MB.VideoSampleSink(c.video).samplesAtTimestamps(times.slice(i, j).map((t) => Math.min(t - c.from, c.duration - 1e-3)))) yield shown(f, lay, c, src, c.from);
+    i = j;
+  }
+}
+async function* allFrames(src) {
+  for (const c of src.clips || [src]) {
+    const lay = await c.lay;
+    for await (const f of new MB.VideoSampleSink(c.video).samples()) yield shown(f, lay, c, src.clips && src, src.clips ? c.from : 0);
+  }
+}
+
 /** Small pictures for the timeline, one at a time. Where it can, it reads only full frames, which is quick on any phone. */
 export async function thumbnails(src, onPicture, ready) {
-  const packets = new MB.EncodedPacketSink(src.video), step = Math.max(0.7, src.duration / 150), times = [];
-  for (let t = 0; t < src.duration; t += step) {
-    const k = await packets.getKeyPacket(t, { metadataOnly: true });
-    const at = k && t - k.timestamp < 1.5 ? k.timestamp : t;                // some edited videos have a full frame only every few seconds
-    if (at > (times[times.length - 1] ?? -1)) times.push(at);
-    if (!(await ready())) return;
+  const step = Math.max(0.7, src.duration / 150), times = [];
+  for (const c of src.clips || [src]) {
+    const packets = new MB.EncodedPacketSink(c.video), from = src.clips ? c.from : 0;
+    for (let t = 0; t < c.duration; t += step) {
+      const k = await packets.getKeyPacket(t, { metadataOnly: true });
+      const at = from + (k && t - k.timestamp < 1.5 ? Math.max(0, k.timestamp) : t);   // some edited videos have a full frame only every few seconds
+      if (at > (times[times.length - 1] ?? -1)) times.push(at);
+      if (!(await ready())) return;
+    }
   }
-  const lay = await src.lay, h = 160, w = Math.round(h * src.width / src.height);
-  for await (const frame of new MB.VideoSampleSink(src.video).samplesAtTimestamps(times)) {
+  const h = 160, w = Math.round(h * src.width / src.height);
+  for await (const frame of framesAt(src, times)) {
     if (frame) {
       const c = new OffscreenCanvas(w, h), g = c.getContext('2d', { alpha: false });
       g.imageSmoothingQuality = 'high';
-      painter(frame, lay)(g, 0, 0, w, h);
+      frame.paint(g, 0, 0, w, h);
       onPicture({ t: Math.max(0, frame.timestamp), c });
       frame.close();
     }
@@ -125,6 +159,14 @@ export async function layOf(src, url) {
   return said;
 }
 
+/** One small picture of a clip, for lists. */
+export async function firstPicture(clip) {
+  const frame = await new MB.VideoSampleSink(clip.video).getSample(clip.duration / 3), k = 200 / Math.min(clip.width, clip.height), c = document.createElement('canvas');
+  c.width = Math.round(clip.width * k); c.height = Math.round(clip.height * k);
+  if (frame) { painter(frame, await clip.lay)(c.getContext('2d'), 0, 0, c.width, c.height); frame.close(); }
+  return c;
+}
+
 /** Does the preview need a lighter copy? Two players on a 4K or 60-picture recording are more than a phone shows smoothly. */
 export const isHeavy = (src) => Math.max(src.width, src.height) > 1300 || src.fps > 30;
 /**
@@ -132,8 +174,9 @@ export const isHeavy = (src) => Math.max(src.width, src.height) > 1300 || src.fp
  * a cut is quick in it, because a full picture comes twice a second. ready() waits as long as other work goes first and
  * says whether to go on. Returns null when stopped.
  */
-export async function lightCopy(src, onProgress, ready) {
-  const lay = await src.lay, k = Math.min(1, 720 / Math.min(src.width, src.height)), even = (v) => Math.round(v * k / 2) * 2, w = even(src.width), h = even(src.height);
+/** to: the vlog this clip belongs to, whose shape and size its copy gets. */
+export async function lightCopy(src, onProgress, ready, to = src) {
+  const lay = await src.lay, k = Math.min(1, 720 / Math.min(to.width, to.height)), even = (v) => Math.round(v * k / 2) * 2, w = even(to.width), h = even(to.height);
   const canvas = new OffscreenCanvas(w, h), g = canvas.getContext('2d', { alpha: false }), bitrate = 5e6, target = new MB.BufferTarget();
   g.imageSmoothingQuality = 'high';
   if (!(await MB.canEncodeVideo('avc', { width: w, height: h, bitrate }))) return null;
@@ -146,7 +189,7 @@ export async function lightCopy(src, onProgress, ready) {
     for await (const frame of new MB.VideoSampleSink(src.video).samples()) {
       const t = frame.timestamp;
       if (t < 0 || (last >= 0 && t - last < gap)) { frame.close(); continue; }
-      painter(frame, lay)(g, 0, 0, w, h);
+      (to === src ? painter(frame, lay) : filling(painter(frame, lay), src, to))(g, 0, 0, w, h);
       frame.close();
       await pic.add(t, gap ? 2 / src.fps : 1 / src.fps);
       last = t;
@@ -158,15 +201,41 @@ export async function lightCopy(src, onProgress, ready) {
 }
 
 /**
+ * The light copies of a vlog's clips as one video, each at its own time. They are only put together, not made again,
+ * unless this phone made them in different ways. clips: [{light, from}].
+ */
+export async function joinCopies(clips) {
+  const parts = [], opened = [], target = new MB.BufferTarget(), output = new MB.Output({ format: new MB.Mp4OutputFormat({ fastStart: 'in-memory' }), target });
+  try {
+    for (const { light, from } of clips) {
+      const input = new MB.Input({ source: new MB.BlobSource(light), formats: MB.ALL_FORMATS }), video = await input.getPrimaryVideoTrack();
+      opened.push(input); parts.push({ from, video, config: await video.getDecoderConfig() });
+    }
+    const like = (c) => `${c.codec}|${new Uint8Array(c.description?.buffer || c.description || 0).join()}`, same = parts.every((p) => like(p.config) === like(parts[0].config));
+    if (same) {
+      const all = new MB.EncodedVideoPacketSource('avc');
+      output.addVideoTrack(all); await output.start();
+      for (const { from, video, config } of parts) for await (const p of new MB.EncodedPacketSink(video).packets()) await all.add(p.clone({ timestamp: p.timestamp + from }), { decoderConfig: config });
+    } else {
+      const { codedWidth: w, codedHeight: h } = parts[0].config, canvas = new OffscreenCanvas(w, h), g = canvas.getContext('2d', { alpha: false }), all = new MB.CanvasSource(canvas, { codec: 'avc', bitrate: 5e6, keyFrameInterval: 0.5 });
+      output.addVideoTrack(all); await output.start();
+      for (const { from, video } of parts) for await (const f of new MB.VideoSampleSink(video).samples()) { f.draw(g, 0, 0, w, h); const { timestamp, duration } = f; f.close(); await all.add(timestamp + from, duration); }
+    }
+    await output.finalize();
+    return new Blob([target.buffer], { type: 'video/mp4' });
+  } finally { for (const i of opened) i.dispose(); }
+}
+
+/**
  * Cuts the person out of these moments of the original video. ask(picture) gives the cut-out of one picture. Returns
  * [{t, c}]: small see-through pictures of where the person is, as the video is shown after turning.
  */
 export async function cutOut(src, turn, times, ask, onPicture, ready) {
   const view = turned(src, turn), k = 768 / Math.max(view.width, view.height), even = (v) => Math.max(64, Math.round(v * k / 32) * 32);
-  const w = even(view.width), h = even(view.height), lay = await src.lay, small = new OffscreenCanvas(w, h), g = small.getContext('2d', { willReadFrequently: false }), out = [];
-  for await (const frame of new MB.VideoSampleSink(src.video).samplesAtTimestamps(times)) {
+  const w = even(view.width), h = even(view.height), small = new OffscreenCanvas(w, h), g = small.getContext('2d', { willReadFrequently: false }), out = [];
+  for await (const frame of framesAt(src, times)) {
     if (!frame) continue;
-    turning(painter(frame, lay), turn)(g, 0, 0, w, h);
+    turning(frame.paint, turn)(g, 0, 0, w, h);
     const t = frame.timestamp;
     frame.close();
     const alpha = await ask({ first: !out.length, w, h, pixels: g.getImageData(0, 0, w, h).data }), pic = new ImageData(w, h);
@@ -185,18 +254,20 @@ export async function cutOut(src, turn, times, ask, onPicture, ready) {
  * {w, h, moves}, see steady.js.
  */
 export async function measureShake(src, ask, onProgress, signal) {
-  const lay = await src.lay, k = 360 / Math.max(src.width, src.height), w = Math.round(src.width * k / 4) * 4, h = Math.round(src.height * k / 4) * 4;
+  const k = 360 / Math.max(src.width, src.height), w = Math.round(src.width * k / 4) * 4, h = Math.round(src.height * k / 4) * 4;
   const small = new OffscreenCanvas(w, h), g = small.getContext('2d', { alpha: false, willReadFrequently: false }), moves = [], waiting = [];   // the graphics chip makes the picture small
   g.imageSmoothingQuality = 'high';
-  const take = async () => { const { t, answer } = waiting.shift(); moves.push({ t, ...await answer }); };
-  for await (const frame of new MB.VideoSampleSink(src.video).samples()) {
+  const take = async () => { const { t, first, answer } = waiting.shift(), m = await answer; moves.push({ t, ...m, cut: first || m.cut }); };
+  let clip = null, seen = 0;
+  for await (const frame of allFrames(src)) {
     if (signal.aborted) { frame.close(); throw new DOMException('Cancelled', 'AbortError'); }
-    painter(frame, lay)(g, 0, 0, w, h);
-    const t = frame.timestamp;
+    frame.paint(g, 0, 0, w, h);
+    const t = frame.timestamp, now = src.clips ? clipAt(src.clips, t) : src, first = now !== clip;   // every clip starts afresh
+    clip = now; seen++;
     frame.close();
-    waiting.push({ t, answer: ask({ first: !moves.length && !waiting.length, w, h, pixels: g.getImageData(0, 0, w, h).data }) });
+    waiting.push({ t, first, answer: ask({ first, w, h, pixels: g.getImageData(0, 0, w, h).data }) });
     if (waiting.length > 3) await take();                                  // the next frame is read while the last ones are measured
-    if (moves.length % 10 === 0) onProgress(t / src.duration);
+    if (seen % 10 === 0) onProgress(t / src.duration);
   }
   while (waiting.length) await take();
   return { w, h, moves };
@@ -222,8 +293,9 @@ export function drawPerson(ctx, w, h, masks, t, zoom, filter, draw, only) {
 /** The cut-out was made from the picture as recorded, so it is steadied in the same way. c is already turned. */
 export const cutOutPainter = (c, steady, t, turn) => turning(steadied(turning((g, ...r) => g.drawImage(c, ...r), (4 - turn) % 4), steady, t), turn);
 
-export async function exportVideo({ src, sound, hook, outro, masks, steady, mono, keep, plan, zoomStyle, focusY, short, shape, fill, move, turn, text, target, signal, onProgress }) {
-  const { fps } = src, lay = await src.lay, view = turned(src, turn);
+/** keep: the parts to show, in their order. covered: moments where B-roll lies on top, which the zoom leaves alone. */
+export async function exportVideo({ src, sound, hook, outro, masks, steady, mono, keep, covered = [], plan, zoomStyle, focusY, short, shape, fill, move, turn, text, target, signal, onProgress }) {
+  const { fps } = src, view = turned(src, turn);
   const [w, h] = outputSize(view, short, shape, fill), at = place(view, shape, fill, move);
   const bare = at.w < 0.999 || at.h < 0.999;                               // the picture does not cover the frame
   const bitrate = Math.round(Math.min(50e6, Math.max(3e6, w * h * fps * 0.19)));
@@ -252,15 +324,15 @@ export async function exportVideo({ src, sound, hook, outro, masks, steady, mono
   const ending = outro ? Math.round(outro.seconds * fps) : 0, all = times.length + ending;
   let n = 0, second = 0;
   try {
-    for await (const frame of new MB.VideoSampleSink(src.video).samplesAtTimestamps(times)) {
+    for await (const frame of framesAt(src, times)) {
       if (signal.aborted) { frame?.close(); throw new DOMException('Cancelled', 'AbortError'); }
       const t = n / fps;
       if (t >= second) await addSound(second++);
       if (frame) {
-        const z = zoomAt(plan, t, zoomStyle), zoom = { z, x: w * (1 - z) * 0.5, y: h * (1 - z) * focusY }, filter = filterAt(mono, times[n], brightAt(hook, t)) || 'none';
+        const z = covered.some((c) => t >= c.from && t < c.to) ? 1 : zoomAt(plan, t, zoomStyle), zoom = { z, x: w * (1 - z) * 0.5, y: h * (1 - z) * focusY }, filter = filterAt(mono, times[n], brightAt(hook, t)) || 'none';
         ctx.setTransform(z, 0, 0, z, zoom.x, zoom.y);
         ctx.filter = filter;
-        const paint = turning(steadied(painter(frame, lay), steady, frame.timestamp), turn), box = [at.x * w, at.y * h, at.w * w, at.h * h];
+        const paint = turning(steadied(frame.paint, steady, frame.timestamp), turn), box = [at.x * w, at.y * h, at.w * w, at.h * h];
         if (bare) drawBackdrop(ctx, w, h, paint, view);
         paint(ctx, ...box);
         ctx.setTransform(1, 0, 0, 1, 0, 0);                                // the text stays still while the picture zooms

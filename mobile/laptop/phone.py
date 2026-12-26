@@ -44,15 +44,20 @@ def tell(name, what):
 
 
 def dialog(kind, title, types=()):
-    """A window to choose a file or folder. It runs as its own program, because only one thread may show windows."""
+    """A window to choose a file, files (one on each line of the answer) or a folder. It runs as its own program, because only one thread may show windows."""
     code = ("import sys, json, tkinter as t, tkinter.filedialog as f\n"
             "kind, title, types = json.loads(sys.argv[1])\n"
             "r = t.Tk(); r.withdraw(); r.attributes('-topmost', True); r.update()\n"
+            "ask = f.askopenfilenames if kind == 'files' else f.askopenfilename\n"
             "p = f.askdirectory(parent=r, title=title) if kind == 'folder' else "
-            "f.askopenfilename(parent=r, title=title, filetypes=[tuple(x) for x in types] + [('All files', '*.*')])\n"
+            "ask(parent=r, title=title, filetypes=[tuple(x) for x in types] + [('All files', '*.*')])\n"
+            "p = '\\n'.join(r.tk.splitlist(p)) if kind == 'files' and p else p\n"
             "sys.stdout.buffer.write((p or '').encode('utf-8'))")
     out = subprocess.run([sys.executable, "-c", code, json.dumps([kind, title, types])], stdout=subprocess.PIPE, check=True).stdout
     return out.decode("utf-8")
+
+
+VIDEOS = [["Videos", "*.mp4 *.mov *.m4v *.mkv *.webm *.3gp"]]
 
 
 class Settings:
@@ -71,9 +76,15 @@ class Settings:
     @classmethod
     def put(cls, key, value):
         with cls.one:
-            text, new = json.dumps({**cls.all(), key: value}), cls.file.with_suffix(".new")
+            text, new = json.dumps({k: v for k, v in {**cls.all(), key: value}.items() if v is not None}), cls.file.with_suffix(".new")
             new.write_text(text, "utf-8")
             os.replace(new, cls.file)
+
+    @classmethod
+    def forget(cls, start):
+        with cls.one:
+            for key in [k for k in cls.all() if k.startswith(start)]:
+                cls.put(key, None)
 
 
 class Speech:
@@ -184,12 +195,40 @@ class Phone:
 
     def video(self, same):
         """same: the project whose video is wanted, or None to choose one."""
-        path = Settings.all().get(f"video:{same}") if same else dialog("file", "Choose a video", [["Videos", "*.mp4 *.mov *.m4v *.mkv *.webm *.3gp"]])
+        path = Settings.all().get(f"video:{same}") if same else dialog("file", "Choose a video", VIDEOS)
         if not path or not os.path.isfile(path):
             return None
         Phone.chosen = path
+        return self._about(path)
+
+    def _about(self, path):
         s = os.stat(path)
         return {"name": os.path.basename(path), "time": int(s.st_mtime * 1000), "type": mimetypes.guess_type(path)[0] or "video/mp4", "id": int(s.st_mtime)}
+
+    clips = []      # the clips handed over last, as /video?n= asks for them
+    handed = {}     # every clip handed over, by name and size
+    wanted = None   # the clips of the vlog that the page is opening
+
+    def videos(self):
+        """The clips for a vlog: those that gather() made ready, or chosen now."""
+        paths, Phone.wanted = Phone.wanted or dialog("files", "Choose the clips for your vlog", VIDEOS).splitlines(), None
+        Phone.clips = [p for p in paths if os.path.isfile(p)]
+        Phone.handed.update({f"{os.path.basename(p)}|{os.path.getsize(p)}": p for p in Phone.clips})
+        return [{**self._about(p), "n": n} for n, p in enumerate(Phone.clips)]
+
+    def gather(self, id, clips):
+        """Makes the clips of a vlog ready. clips: [{clip, of}]. Says for each one "file" or "lost"."""
+        found, known = [], Settings.all()
+        for c in json.loads(clips):
+            path = known.get(f"video:{id}.{c['clip']}")
+            found.append(path if path and os.path.isfile(path) and c["of"].endswith(f"|{os.path.getsize(path)}") else None)
+        Phone.wanted = [p for p in found if p] or None
+        return json.dumps(["file" if p else "lost" for p in found])
+
+    def ownClips(self, id, clips):
+        for c in json.loads(clips):
+            if c["of"] in Phone.handed:
+                Settings.put(f"video:{id}.{c['clip']}", Phone.handed[c["of"]])
 
     def own(self, id):
         if Phone.chosen:
@@ -236,6 +275,7 @@ class Phone:
     def drop(self, id):
         for end in (".json", ".card"):
             self.project(id, end).unlink(missing_ok=True)
+        Settings.forget(f"video:{id}.")
 
     def musicPick(self):
         def choose():
@@ -399,7 +439,8 @@ class Server(BaseHTTPRequestHandler):
         if path == "/events":
             return self.events() if self.mine() else None
         if path == "/video":
-            return self.send_file(Phone.chosen or "") if self.mine() else None
+            n = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("n")
+            return self.send_file((Phone.clips[int(n[0])] if n else Phone.chosen) or "") if self.mine() else None
         if path.startswith("/music/"):
             return self.send_file(Path(Settings.all().get("music", "")) / os.path.basename(path))
         file = (WEB / path.lstrip("/")).resolve()

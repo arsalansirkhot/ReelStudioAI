@@ -5,6 +5,7 @@ import android.app.ActivityManager;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.ContentValues;
+import android.content.ClipData;
 import android.content.Intent;
 import android.content.UriPermission;
 import android.content.SharedPreferences;
@@ -37,9 +38,15 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.RandomAccessFile;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.concurrent.ExecutorService;
@@ -66,8 +73,12 @@ public class MainActivity extends Activity {
     private volatile Uri wantedVideo;
     /** The video that the page got last. */
     private volatile Uri chosen;
-    /** The picker that is open is for a video, and not for a script or a word list. */
-    private boolean forVideo;
+    /** The clips of the vlog that the page is opening. */
+    private volatile Uri[] wantedClips;
+    /** Every clip that the page got since the app was started. */
+    private final Set<Uri> handed = Collections.synchronizedSet(new LinkedHashSet<Uri>());
+    /** The picker that is open is for a video, and not for a script or a word list; and for the clips of a vlog. */
+    private boolean forVideo, forClips;
     private ValueCallback<Uri[]> picker;
     /** The speech packs: kokni, hindi, english and translate. */
     private final Map<String, Speech> packs = new HashMap<>();
@@ -140,8 +151,19 @@ public class MainActivity extends Activity {
             return;
         }
         if (request != PICK_VIDEO || picker == null) return;
+        if (forClips) {
+            Uri[] clips = result == RESULT_OK && data != null ? all(data) : null;
+            if (clips != null) for (Uri clip : clips) keepVideo(clip);
+            if (clips != null) Collections.addAll(handed, clips);
+            picker.onReceiveValue(clips);
+            picker = null;
+            return;
+        }
         Uri uri = result == RESULT_OK && data != null ? data.getData() : null;
-        if (uri != null && forVideo) keepVideo(uri);
+        if (uri != null && forVideo) {
+            keepVideo(uri);
+            chosen = uri;
+        }
         picker.onReceiveValue(uri == null ? null : new Uri[] {uri});
         picker = null;
     }
@@ -166,7 +188,15 @@ public class MainActivity extends Activity {
         } catch (SecurityException e) {
             Log.w("MobileReelStudio", e);                                  // some apps do not allow it; own() then keeps a copy
         }
-        chosen = video;
+    }
+
+    /** The files chosen in the picker. One alone comes in another place than several. */
+    private static Uri[] all(Intent data) {
+        ClipData several = data.getClipData();
+        if (several == null) return data.getData() == null ? null : new Uri[] {data.getData()};
+        Uri[] out = new Uri[several.getItemCount()];
+        for (int i = 0; i < out.length; i++) out[i] = several.getItemAt(i).getUri();
+        return out;
     }
 
     /** May this video still be read after the app was closed? */
@@ -274,7 +304,16 @@ public class MainActivity extends Activity {
         public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
             if (picker != null) picker.onReceiveValue(null);
             picker = callback;
-            if (wantedVideo != null) {
+            boolean clips = params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE;
+            if (clips && wantedClips != null) {
+                Uri[] ready = wantedClips;
+                wantedClips = null;
+                picker = null;
+                Collections.addAll(handed, ready);
+                callback.onReceiveValue(ready);
+                return true;
+            }
+            if (!clips && wantedVideo != null) {
                 chosen = wantedVideo;
                 wantedVideo = null;
                 picker = null;
@@ -282,8 +321,9 @@ public class MainActivity extends Activity {
                 return true;
             }
             forVideo = wanted(params).startsWith("video");
+            forClips = clips;
             // This picker, unlike the simpler one, lets the app open the same video again later.
-            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(wanted(params))
+            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(wanted(params)).putExtra(Intent.EXTRA_ALLOW_MULTIPLE, clips)
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
             try {
                 startActivityForResult(i, PICK_VIDEO);
@@ -375,6 +415,47 @@ public class MainActivity extends Activity {
             return of.endsWith("|" + copy.length()) ? "copy" : "lost";
         }
 
+        /**
+         * Makes the clips of a vlog ready. clips: [{clip, of}]. Says for each one what again() says; a copy is at
+         * PROJECT + id + "x" + clip, and the next request for clips gets all that are "file".
+         */
+        @JavascriptInterface
+        public String gather(String id, String clips) {
+            JSONArray how = new JSONArray();
+            List<Uri> found = new ArrayList<>();
+            try {
+                JSONArray list = new JSONArray(clips);
+                for (int i = 0; i < list.length(); i++) {
+                    String clip = list.getJSONObject(i).getString("clip"), of = list.getJSONObject(i).getString("of");
+                    Uri video = videoOf(id + "." + clip, of);
+                    if (video != null) found.add(video);
+                    how.put(video != null ? "file" : of.endsWith("|" + project(id + "x" + clip, ".video").length()) ? "copy" : "lost");
+                }
+            } catch (org.json.JSONException e) {
+                throw new IllegalArgumentException(e);
+            }
+            wantedClips = found.isEmpty() ? null : found.toArray(new Uri[0]);
+            return how.toString();
+        }
+
+        /** These clips belong to this vlog. clips: [{clip, of}] */
+        @JavascriptInterface
+        public void ownClips(String id, String clips) {
+            try {
+                JSONArray list = new JSONArray(clips);
+                for (int i = 0; i < list.length(); i++) {
+                    String clip = list.getJSONObject(i).getString("clip"), of = list.getJSONObject(i).getString("of");
+                    for (Uri video : handed.toArray(new Uri[0])) {
+                        if (!isVideo(video, of)) continue;
+                        own("video:" + id + "." + clip, video, project(id + "x" + clip, ".video"));
+                        break;
+                    }
+                }
+            } catch (org.json.JSONException e) {
+                throw new IllegalArgumentException(e);
+            }
+        }
+
         /** True once, after the page had to be started again. */
         @JavascriptInterface
         public boolean restarted() {
@@ -429,23 +510,26 @@ public class MainActivity extends Activity {
 
         /** The video that was handed over last belongs to this project. */
         @JavascriptInterface
-        public void own(final String id) {
-            final Uri video = chosen;
-            if (video == null) return;                                     // opened from its copy
-            getPreferences(MODE_PRIVATE).edit().putString("video:" + id, video.toString()).apply();
+        public void own(String id) {
+            if (chosen != null) own("video:" + id, chosen, project(id, ".video"));   // null: opened from its copy
+        }
+
+        /** Notes where a video is. If it may only be read until the app is closed, a copy is kept. */
+        private void own(final String key, final Uri video, final File copy) {
+            getPreferences(MODE_PRIVATE).edit().putString(key, video.toString()).apply();
             if (stays(video)) return;
-            new Thread() {                                                 // may only be read until the app is closed: keep a copy
+            new Thread() {
                 @Override
                 public void run() {
-                    File next = project(id, ".video.new");
+                    File next = new File(copy.getPath() + ".new");
                     try (AssetFileDescriptor f = getContentResolver().openAssetFileDescriptor(video, "r")) {
-                        if (f == null || f.getLength() == project(id, ".video").length()) return;
+                        if (f == null || f.getLength() == copy.length()) return;
                         if (f.getLength() > getFilesDir().getUsableSpace() - (1L << 30)) return;   // leaves 1 GB free
                         try (InputStream from = f.createInputStream(); OutputStream to = new FileOutputStream(next)) {
                             byte[] buf = new byte[1 << 20];
                             for (int n; (n = from.read(buf)) > 0; ) to.write(buf, 0, n);
                         }
-                        if (getPreferences(MODE_PRIVATE).contains("video:" + id)) next.renameTo(project(id, ".video"));
+                        if (getPreferences(MODE_PRIVATE).contains(key)) next.renameTo(copy);
                     } catch (IOException | RuntimeException e) {
                         Log.w("MobileReelStudio", e);
                     } finally {
@@ -459,14 +543,24 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void drop(String id) {
             SharedPreferences kept = getPreferences(MODE_PRIVATE);
-            String video = kept.getString("video:" + id, null);
-            kept.edit().remove("video:" + id).apply();
+            SharedPreferences.Editor less = kept.edit();
+            Set<String> videos = new HashSet<>();
+            for (Map.Entry<String, ?> one : kept.getAll().entrySet()) {
+                if (!one.getKey().equals("video:" + id) && !one.getKey().startsWith("video:" + id + ".")) continue;
+                videos.add(String.valueOf(one.getValue()));
+                less.remove(one.getKey());
+            }
+            less.apply();
             for (String end : new String[] {".json", ".card", ".video"}) project(id, end).delete();
-            if (video == null || kept.getAll().containsValue(video)) return;
-            try {
-                getContentResolver().releasePersistableUriPermission(Uri.parse(video), Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            } catch (SecurityException ignored) {
-                // it was not held any more
+            File[] files = project(id, "").getParentFile().listFiles();
+            if (files != null) for (File f : files) if (f.getName().startsWith(project(id, "x").getName()) && f.getName().contains(".video")) f.delete();
+            for (String video : videos) {
+                if (kept.getAll().containsValue(video)) continue;
+                try {
+                    getContentResolver().releasePersistableUriPermission(Uri.parse(video), Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                } catch (SecurityException ignored) {
+                    // it was not held any more
+                }
             }
         }
 

@@ -9,23 +9,35 @@
     if (r.status !== 200) throw new Error(`the laptop side failed: ${r.responseText || r.status}`);
     return JSON.parse(r.responseText);
   };
-  const names = ['projects', 'keep', 'keepCard', 'kept', 'own', 'drop', 'musicPick', 'musicList', 'begin', 'write', 'finish', 'discard', 'share', 'where', 'packReady', 'packGet', 'packOpen', 'packRemove', 'hear', 'hearDone'];
+  const names = ['projects', 'keep', 'keepCard', 'kept', 'own', 'ownClips', 'gather', 'drop', 'musicPick', 'musicList', 'begin', 'write', 'finish', 'discard', 'share', 'where', 'packReady', 'packGet', 'packOpen', 'packRemove', 'hear', 'hearDone'];
   window.Phone = Object.fromEntries(names.map((n) => [n, (...a) => ask(n, ...a)]));
   let same = null;
   Object.assign(window.Phone, { awake() {}, restarted: () => false, again(id) { same = id; } });
   new EventSource(`/events?token=${token}`).onmessage = ({ data }) => { const [name, what] = JSON.parse(data); window[name]?.(what); };
 
+  const fileOf = async (v, more) => new File([await (await fetch(`/video?token=${token}&${v.id}${more}`)).blob()], v.name, { type: v.type, lastModified: v.time });
+  /** Puts the files into the page, as if they were chosen there. */
+  const give = (input, files) => {
+    const list = new DataTransfer();
+    for (const f of files) list.items.add(f);
+    input.files = list.files;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  };
   // Videos are chosen with a window of the laptop, so that the same video can be opened again later, as on the phone.
   document.addEventListener('click', async (e) => {
-    if (e.target.id !== 'file') return;
+    const input = e.target;
+    if (input.id === 'clipFiles') {
+      e.preventDefault(); e.stopPropagation();
+      const r = await fetch('/phone/videos', { method: 'POST', headers: { 'X-Phone': token }, body: '[]' });
+      return give(input, await Promise.all((await r.json()).map((v) => fileOf(v, `&n=${v.n}`))));
+    }
+    if (input.id !== 'file') return;
     e.preventDefault(); e.stopPropagation();
-    const input = e.target, last = same;
+    const last = same;
     same = null;
     const r = await fetch('/phone/video', { method: 'POST', headers: { 'X-Phone': token }, body: JSON.stringify([last]) }), v = await r.json();
     if (!v) { if (last) window.onLost?.(); return; }
-    const file = new File([await (await fetch(`/video?token=${token}&${v.id}`)).blob()], v.name, { type: v.type, lastModified: v.time }), list = new DataTransfer();
-    list.items.add(file); input.files = list.files;
-    input.dispatchEvent(new Event('change', { bubbles: true }));
+    give(input, [await fileOf(v, '')]);
   }, true);
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') window.onBack?.(); });    // the phone's Back
 })();

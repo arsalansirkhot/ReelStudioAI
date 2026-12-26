@@ -1,4 +1,4 @@
-# MobileReelStudio
+# NewStyleEditor (first called MobileReelStudio)
 
 A separate Android app (Android 10 or newer): clean noise, steady shaky video, make parts black and white, remove pauses, remove repeats, zoom on sentences, follow a script, show subtitles and punch words, choose the shape, add an opening effect, an end card and music, save to the gallery. Everything runs on the phone, and the app has no internet permission.
 
@@ -17,6 +17,10 @@ Kokni and Hindi can also be put into English. This uses another download, Whispe
 ## Projects
 
 Every video is a project. `web/keep.js` writes its choices down 0.2 s after each change, through the Android side into `files/projects/ID.json` (the old file is replaced only once the new one is complete), and what took long to work out into the browser's database. The start screen lists the projects; Android keeps the right to read each project's video. Work kept by versions before 2.6 becomes the first project.
+
+## Single videos and vlogs
+
+A vlog has several clips: some with talking, some with B-roll that lies on top of the talking or plays on its own. `web/vlog.js` holds the idea. All clips stand one after another on one hidden line of time that never changes, so pauses, repeats, transcribing and subtitles work on it just as on a single video. The order in the vlog is only the order of the kept parts (`keep`); B-roll on its own is one more part in between, and `shots` is the same list with the pictures of the B-roll on top. The preview plays one small copy of all clips joined together; saving reads the clips themselves, and fills the vlog's shape with each of them.
 
 ## Hook, outro and music
 

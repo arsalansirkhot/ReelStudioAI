@@ -9,7 +9,8 @@ import { HOOK_FONTS, brightAt, drawHook, drawOutro, hookLength, hookSoundAt, int
 import { steadied } from './steady.js';
 import { hookSound, useShutter } from './music.js';
 import { dropProject, keepCard, keepPart, keepWork, keptPart, keptWork, newProject, projects, trimParts } from './keep.js';
-import { openVideo, openSong, readAudio, exportVideo, cutOut, drawPerson, cutOutPainter, measureShake, layOf, thumbnails, isHeavy, lightCopy, BufferTarget, StreamTarget } from './export.js';
+import { LOUD, arrange, clipAt, insertAlone, nextFrom, onlyOf, placeOver, runsOf, shotsOf, speechIn, talkTime, talking, vlogSound, vlogSpans } from './vlog.js';
+import { firstPicture, joinCopies, openVideo, openSong, readAudio, exportVideo, cutOut, drawPerson, cutOutPainter, measureShake, layOf, thumbnails, isHeavy, lightCopy, BufferTarget, StreamTarget } from './export.js';
 
 const $ = (id) => document.getElementById(id);
 const phone = window.Phone;                                                // the Android side; absent in a browser
@@ -64,9 +65,13 @@ const defaults = () => ({
   hook: { style: 'none', speed: 1, sound: 'shutter', volume: 60, seconds: 2.5, line: 47, color: '#A9D3DF', edits: {}, own: '' },
   outro: { preset: 'follow', text1: '', text2: '', seconds: 1.5, size: 1, dark: false, ...remembered('outro'), on: false },
   music: { id: null, name: '', duration: 0, level: 'balanced', start: 0, repeat: true },
+  // Only in a vlog. clips: their order and which have talking; over: B-roll on top; alone: B-roll on its own (see vlog.js)
+  clips: null, over: [], alone: [],
 });
 let S = defaults(), V = null;                                              // S: choices, V: the loaded video
 let hook = null, outro = null;                                             // the opening and the end card, ready to draw; null when off
+// talk: the talking that stays; keep: the same with B-roll on its own in between; shots: what is seen, with B-roll on top.
+let talk = [], alones = [], top = [], shots = [], stops = [];
 let keep = [], plan = [], spans = [], repeats = [], text = null, history = [], undone = [], sel = null;
 
 /** What takes the shake out, or null. */
@@ -77,6 +82,23 @@ const picturePainter = (v) => turning(steadied((g, ...r) => g.drawImage(v, ...r)
 /** Length of the finished video. The end card comes after the edit. */
 const full = () => D.totalOf(keep) + (outro?.seconds || 0);
 const view = () => turned(V, S.turn);                                      // the video's size as it is shown
+/** The clips with talking, in the vlog's order. */
+const talkers = () => talking(S.clips, V.clips);
+const recorded = () => (V.clips ? talkers().reduce((n, c) => n + c.to - c.from, 0) : V.duration);
+/** From where to where a part may go: one clip of a vlog, or the whole video. */
+function bounds(a, b = a) {
+  if (!V.clips) return [0, V.duration];
+  const inside = (c) => Math.min(b, c.to) - Math.max(a, c.from), c = V.clips.reduce((m, x) => (inside(x) > inside(m) + 1e-6 ? x : m));
+  return [c.from, c.to];
+}
+/** The sound levels, with silence where nobody talks. */
+function talkDb(db) {
+  if (!V.clips) return db;
+  const out = new Float32Array(db.length).fill(-180);
+  for (const c of talkers()) { const a = Math.round(c.from * 50); out.set(db.subarray(a, Math.floor(c.to * 50)), a); }
+  return out;
+}
+const talkPcm = (pcm) => (V.clips ? onlyOf(pcm, talkers()) : pcm);
 const same = (a, b) => Math.abs(a - b) < 0.3;
 const activeRepeats = () => repeats.filter((r) => S.accepted.some((k) => same(k, r.from)));
 const sound = () => (S.clean ? V.cleaned[S.strength] : { pcm: V.raw, db: V.db, peaks: V.peaks });
@@ -90,17 +112,20 @@ function suggestions() {
     const next = takes[i + 1];
     out.push({ from: Math.max(0, t.from - 0.06), to: next.from - t.to < 0.5 ? next.from - 0.06 : t.to + 0.08, nextFrom: takes[j].from - 0.06, nextTo: takes[j].to + 0.1, text: lines[t.line] });
   });
-  for (const r of V.repeats) if (!out.some((s) => r.from < s.to && s.from < r.to)) out.push(r);
+  const who = V.clips && talkers(), heard = !who ? V.repeats : V.repeats.filter((r) => who.includes(clipAt(V.clips, r.from)) && who.includes(clipAt(V.clips, r.nextFrom))).map((r) => { const [, end] = bounds(r.from); return { ...r, to: Math.min(r.to, end) }; });
+  for (const r of heard) if (!out.some((s) => r.from < s.to && s.from < r.to)) out.push(r);
   return out.sort((a, b) => a.from - b.from);
 }
 
 /** Sentences to zoom on: the script's when it is matched, else guessed from the pauses. */
 function findSpans() {
-  if (!S.script.takes.length) return D.sentenceSpans(keep).map(([from, to]) => ({ from, to }));
+  if (!S.script.takes.length) return (V.clips ? vlogSpans(runsOf(keep, alones, V.clips)) : D.sentenceSpans(keep)).map(([from, to]) => ({ from, to }));
   const out = S.script.takes.map((t) => ({ from: D.srcToOut(t.from, keep), to: D.srcToOut(t.to, keep), text: S.script.lines[t.line] })).filter((s) => s.to - s.from > 0.3);
+  out.sort((a, b) => a.from - b.from);
   out.forEach((s, i) => {                                                  // run up to the next sentence, so the zoom lasts the full one
     const end = out[i + 1]?.from ?? D.totalOf(keep);
     if (Math.abs(end - s.to) < 0.6) s.to = end;
+    s.to = Math.min(s.to, stops.find((t) => t > s.from + 0.02) ?? Infinity);
   });
   return out;
 }
@@ -113,8 +138,8 @@ function change(fn, { undo = true } = {}) {
 }
 function planText() {
   text = {
-    subs: S.subs ? subtitlePlan(S.script, keep, { count: S.subCount, plain: S.subPlain, times: S.times }) : [],
-    punches: punchPlan(S.script, keep, S.chosen, S.punchPlaces, S.punchAt, S.times),
+    subs: S.subs ? subtitlePlan(S.script, keep, { count: S.subCount, plain: S.subPlain, times: S.times, stops }) : [],
+    punches: punchPlan(S.script, keep, S.chosen, S.punchPlaces, S.punchAt, S.times, stops),
     subAt: S.subAt, subSize: S.subSize, punchSize: S.punchSize, hot: S.subHot === 'none' ? null : { style: S.subHot, color: S.subHotColor },
   };
 }
@@ -127,13 +152,26 @@ function planEnds() {
   outro = o.on && keep.length ? { text1, text2, seconds: o.seconds, size: o.size, dark: o.dark } : null;
 }
 
+/** Puts B-roll where it belongs. */
+function placeBroll() {
+  if (!V.clips) { keep = shots = talk; return; }
+  const loud = (list, id) => LOUD[list.find((b) => b.id === id).sound];
+  const { keep: all, solo: own } = insertAlone(talk, S.alone, V.clips, talkers(), V.fps);
+  keep = all; alones = own.map((s) => ({ ...s, gain: loud(S.alone, s.id) }));
+  top = placeOver(S.over, keep, alones, V.clips, V.fps).map((s) => ({ ...s, gain: loud(S.over, s.id) }));
+  shots = shotsOf(keep, top);
+  stops = [...alones.map((s) => s.from), ...runsOf(keep, alones, V.clips).slice(1).map((r) => r.from)].sort((a, b) => a - b);
+}
+
 function refresh() {
   const at = D.outToSrc(P.pos, keep), after = outro && P.pos >= D.totalOf(keep) ? P.pos - D.totalOf(keep) : -1;
-  const db = sound()?.db || V.db;
-  const speech = S.preset === 'Off' ? [[0, V.duration]] : D.computeKeep(db, V.duration, S);
+  const db = sound()?.db || V.db, who = V.clips && talkers();
+  const speech = S.preset === 'Off' ? (who ? who.map((c) => [c.from, c.to]) : [[0, V.duration]]) : who ? speechIn(db, who, S) : D.computeKeep(db, V.duration, S);
   repeats = suggestions();
   const cuts = [...activeRepeats().map((r) => [r.from, r.to]), ...S.manual];
-  keep = D.snapKeep(D.subtract(speech, cuts), V.fps, V.duration);
+  talk = D.snapKeep(D.subtract(speech, cuts).sort((a, b) => a[0] - b[0]), V.fps, V.duration);
+  if (who) talk = arrange(talk, who);
+  placeBroll();
   V.speechParts = speech;
   spans = findSpans().map(({ from, to, text }, i) => {
     const key = D.outToSrc((from + to) / 2, keep);
@@ -153,6 +191,8 @@ const picture = new Picture([$('video'), $('video2')], () => { drawSteady(); dra
 const P = {
   pos: 0, playing: false, only: null, back: 0, node: null, ctx: null, until: null, original: false, backAt: 0, lineAt: 0,
   get parts() { return this.only || keep; },
+  /** The same moments as what is seen: B-roll on top takes the place of the talking. */
+  get shots() { return this.only || shots; },
   /** Length of what plays. */
   get length() { return this.only ? D.totalOf(this.only) : full(); },
   /** Is this moment on the end card? */
@@ -188,6 +228,8 @@ const P = {
     if (was) { this.again = setTimeout(() => this.start(), 250); showPlay(true); }
   },
   src() { return D.outToSrc(this.pos, this.parts); },
+  /** The moment of the original that is seen. */
+  looks() { return D.outToSrc(this.pos, this.shots); },
   async start(until = null) {
     clearTimeout(this.again); this.again = 0;
     if (!this.parts.length) return toast('Everything is cut. Lower a setting or press Undo.');
@@ -209,7 +251,7 @@ const P = {
     this.node.buffer = this.buf; this.node.connect(this.ctx.destination);
     this.t0 = this.ctx.currentTime + 0.05 - this.pos;
     this.node.start(this.ctx.currentTime + 0.05, this.pos);
-    if (!this.ended) picture.start(this.parts, this.pos);
+    if (!this.ended) picture.start(this.shots, this.pos);
     this.loop();
   },
   stop() {
@@ -232,9 +274,9 @@ const P = {
   },
   /** src: a moment of the original to look at while sliding, which may be one that is cut. */
   show(exact, src) {
-    if (this.ended && !exact) { if (picture.playing) picture.stop(); this.pair(false); } else if (exact) picture.still(src ?? Math.min(D.outToSrc(this.pos, this.parts), V.duration - 0.03)); else this.pair(picture.follow(this.parts, this.pos));
+    if (this.ended && !exact) { if (picture.playing) picture.stop(); this.pair(false); } else if (exact) picture.still(src ?? Math.min(this.looks(), V.duration - 0.03)); else this.pair(picture.follow(this.shots, this.pos));
     if (picture.front !== steadyOf) drawSteady();                          // the two copies of the video changed places
-    const z = this.only ? 1 : D.zoomAt(plan, this.pos, S.zoomStyle), pic = $('pic');
+    const z = this.only || top.some((b) => this.pos >= b.from && this.pos < b.to) ? 1 : D.zoomAt(plan, this.pos, S.zoomStyle), pic = $('pic');
     pic.style.transformOrigin = `50% ${S.focus}%`;
     pic.style.transform = z === 1 ? '' : `scale(${z})`;
     const t = performance.now();
@@ -270,9 +312,9 @@ function mixWorker() {
   return mixer;
 }
 /** Two times the same text here means the same sound. */
-const soundKey = () => JSON.stringify([V.url, S.clean && S.strength, keep, full(), S.music, !!song, hook && S.hook.sound !== 'none' ? [S.hook.sound, S.hook.volume, hookSoundAt(hook), shutterIn] : 0]);
+const soundKey = () => JSON.stringify([V.url, S.clean && S.strength, keep, full(), S.music, !!song, hook && S.hook.sound !== 'none' ? [S.hook.sound, S.hook.volume, hookSoundAt(hook), shutterIn] : 0, V.clips && [alones, top]]);
 function soundtrack() {
-  const voice = D.cutAudio(sound()?.pcm || V.raw, keep), seconds = full(), music = S.music.id && song ? { level: S.music.level, repeat: S.music.repeat } : null;
+  const pcm = sound()?.pcm || V.raw, voice = V.clips ? vlogSound(pcm, V.raw, keep, alones, top) : D.cutAudio(pcm, keep), seconds = full(), music = S.music.id && song ? { level: S.music.level, repeat: S.music.repeat } : null;
   const effect = (hook && S.hook.sound !== 'none' ? { sides: hookSound(S.hook.sound), at: hookSoundAt(hook), volume: S.hook.volume / 100 } : null);
   return new Promise((ok, no) => { mixing.set(++mixId, { ok, no }); mixWorker().postMessage({ id: mixId, voice, seconds, music, hook: effect }, [voice.buffer]); });
 }
@@ -283,22 +325,25 @@ let tool = null, pick = null;                                              // th
 const WHOLE = ['pauses', 'repeats'];                                       // these show the whole video, with the cut parts dark
 let whole = null;
 /** Puts the timeline where the player is. */
-const here = () => { if (P.ended && !WHOLE.includes(tool)) line.at = P.pos; else line.center(P.src()); };
-const line = new Timeline($('line'), () => ({ lane: WHOLE.includes(tool) ? whole : keep, keep, plan, peaks: V && (sound()?.peaks || V.peaks), text, sel, pick, thumbs: V.thumbs, turn: S.turn, tail: outro && !WHOLE.includes(tool) ? outro.seconds : 0, hook: WHOLE.includes(tool) ? 0 : hookLength(hook), mono: S.mono, song: S.music.id && !WHOLE.includes(tool) ? S.music.name : '' }), {
+const here = () => { if ((P.ended || V.clips) && !WHOLE.includes(tool)) line.at = P.pos; else line.center(P.src()); };
+const line = new Timeline($('line'), () => ({ lane: WHOLE.includes(tool) ? whole : keep, keep, plan, peaks: V && (sound()?.peaks || V.peaks), text, sel, pick, thumbs: V.thumbs, turn: S.turn, tail: outro && !WHOLE.includes(tool) ? outro.seconds : 0, hook: WHOLE.includes(tool) ? 0 : hookLength(hook), mono: S.mono, vlog: !!V?.clips && !WHOLE.includes(tool), top, alones, clips: V?.clips, song: S.music.id && !WHOLE.includes(tool) ? S.music.name : '' }), {
   touch() { if (P.playing) { P.stop(); P.show(true); } },
   song() { openTab('music'); },
   tap: (src) => tool === 'repeats' && selectTalk(src),
   slide(src, at) {
+    if (V.clips && !WHOLE.includes(tool)) { P.pos = Math.min(at, Math.max(0, full() - 0.02)); return P.show(true); }
     if (outro && !WHOLE.includes(tool) && at >= D.totalOf(keep)) { P.pos = Math.min(at, full() - 0.02); return P.show(true); }
     P.pos = Math.min(D.srcToOut(src, keep), Math.max(0, D.totalOf(keep) - 0.02)); P.show(true, src);
   },
   stretched() { $('stretch').value = line.stretched * 100; },
   select(i, t) {
-    sel[i] = i ? Math.max(t, sel[0] + 0.05) : Math.min(t, sel[1] - 0.05);
+    const [lo, hi] = bounds(...sel);
+    sel[i] = i ? Math.min(hi, Math.max(t, sel[0] + 0.05)) : Math.max(lo, Math.min(t, sel[1] - 0.05));
     line.draw(); drawSelection(); if (greying) drawMono(); picture.still(sel[i]);                   // the picture at the edge being moved
   },
   pick: choosePick,
-  text({ kind, id, part }, by) {
+  text({ kind, id, part }, by, row) {
+    if (kind === 'over' || kind === 'alone') return moveBroll({ kind, id, part }, by, row);
     moving ??= { before: structuredClone(S), list: listOf(kind) };
     S.times = { ...moving.before.times };
     for (const [k, [a, b]] of Object.entries(shift(moving.list, id, part, by, D.totalOf(keep)))) S.times[k] = [D.outToSrc(a, keep), D.outToSrc(b - 1e-3, keep) + 1e-3];
@@ -307,7 +352,7 @@ const line = new Timeline($('line'), () => ({ lane: WHOLE.includes(tool) ? whole
   textDone() { if (!moving) return; noteUndo(moving.before); moving = null; refresh(); },
 });
 let moving = null;
-const listOf = (kind) => (kind === 'sub' ? text.subs : text.punches);
+const listOf = (kind) => (kind === 'sub' ? text.subs : kind === 'punch' ? text.punches : kind === 'over' ? top : alones);
 
 /** Chooses a text on the timeline: it gets handles, and its own buttons take the place of the tools. */
 function choosePick(p) {
@@ -316,17 +361,23 @@ function choosePick(p) {
   if (!p) $('toast').hidden = true;
   if (p && tool && !(tool === 'punch' && p.kind === 'punch')) openTab(null);
   draw();
-  if (p && !remembered('movedText')) { remember('movedText', true); toast('Drag it to move it. Drag its white ends to change how long it stays.'); }
+  const clip = p && ['over', 'alone'].includes(p.kind);
+  if (clip && !remembered('movedClip')) { remember('movedClip', true); toast('Drag it to move it, also from the upper row to the lower one and back. Drag its white ends to change how long it shows.'); }
+  if (p && !clip && !remembered('movedText')) { remember('movedText', true); toast('Drag it to move it. Drag its white ends to change how long it stays.'); }
 }
 function drawPick() {
+  if (pick && V.clips && ['over', 'alone'].includes(pick.kind)) pick.kind = S.over.some((b) => b.id === pick.id) ? 'over' : 'alone';   // it was moved from one to the other
   const it = pick && listOf(pick.kind).find((x) => x.id === pick.id);
   if (!it) pick = null;
   const bar = pick && !tool;
   $('pickBar').hidden = !bar; $('tools').hidden = !!tool || !!bar;
   // The bars are equally high, so the timeline does not move away under the finger. The times go in the top line.
-  $('length').replaceChildren(...(bar ? [`${(it.to - it.from).toFixed(1)} s`, small(` from ${clockText(it.from)}`)] : [minutes(full()), small(` was ${minutes(V.duration)}`)]));
+  $('length').replaceChildren(...(bar ? [`${(it.to - it.from).toFixed(1)} s`, small(` from ${clockText(it.from)}`)] : [minutes(full()), small(` was ${minutes(recorded())}`)]));
   if (!bar) return;
-  $('pickEdit').hidden = pick.kind !== 'sub' || !S.script.heard; $('pickOff').hidden = pick.kind !== 'punch'; $('pickUsual').disabled = !S.times[it.id];
+  $('pickEdit').hidden = pick.kind !== 'sub' || !S.script.heard; $('pickOff').hidden = pick.kind === 'sub'; $('pickUsual').disabled = !S.times[it.id];
+  const mine = brollOf(pick.id);
+  $('pickUsual').hidden = !!mine; for (const n of ['pickBest', 'pickLoud', 'pickSwap']) $(n).hidden = !mine;
+  if (mine) { $('pickLoud').lastChild.textContent = `Sound: ${mine.sound}`; $('pickSwap').lastChild.textContent = pick.kind === 'over' ? 'Play alone' : 'Put on top'; }
 }
 /** Shapes the preview exactly like the saved video. */
 function layoutFrame() {
@@ -403,7 +454,7 @@ async function ensureSteady(strength) {
         const left = (performance.now() - from) / p * (1 - p) / 1000;
         $('busyMsg').textContent = `Measuring the shake in every frame… ${Math.round(p * 100)}%${p > 0.05 ? `, about ${left < 60 ? `${Math.ceil(left)} s` : `${Math.ceil(left / 60)} min`} left` : ''}`; tick(p);
       }, stop.signal);
-      keepPart(mine.project, 'shake', signature(mine.file), mine.shake);
+      keepPart(mine.project, 'shake', mine.of, mine.shake);
     }
     busy('Smoothing the movement…');
     mine.steady = { ...mine.steady, [strength]: await ask({ ...mine.shake, strength }) };
@@ -420,7 +471,7 @@ let overlaid = '';
 function showOver() {
   if (!V) return;
   const c = $('over'), w = c.width, h = c.height, opening = !P.only && !P.ended && hook && P.pos < hookLength(hook), pic = $('pic');
-  const filter = P.ended ? '' : filterAt(S.mono, P.src(), opening ? brightAt(hook, P.pos) : 1);
+  const filter = P.ended ? '' : filterAt(S.mono, P.looks(), opening ? brightAt(hook, P.pos) : 1);
   if (pic.style.filter !== filter) { pic.style.filter = filter; $('frame').classList.toggle('grey', !!filter); }
   if (!opening && !P.ended && !overlaid) return;
   const g = c.getContext('2d');
@@ -439,7 +490,7 @@ let cutter = null, cutting = null, cutTimer = 0;
 function cutTimes() {
   const out = [], step = V.fps >= 50 ? 2 : 1;
   let left = Math.round(hook.seconds * V.fps) + 1;
-  for (const [a, b] of keep) for (let i = Math.round(a * V.fps); i < Math.round(b * V.fps) && left > 0; i++, left--) if (left % step === 0) out.push((i + 0.5) / V.fps);
+  for (const [a, b] of shots) for (let i = Math.round(a * V.fps); i < Math.round(b * V.fps) && left > 0; i++, left--) if (left % step === 0) out.push((i + 0.5) / V.fps);
   return out;
 }
 const needsCut = () => hook?.style === 'intro' && hook.phrases.some((p) => p.text);
@@ -578,7 +629,7 @@ function moveDrag(e) {
   if (hit === 'sub') S.subAt = text.subAt = at;
   else if (S.punchEach) S.punchPlaces = { ...S.punchPlaces, [key]: at };
   else { S.punchAt = at; S.punchPlaces = {}; }
-  if (hit === 'punch') text.punches = punchPlan(S.script, keep, S.chosen, S.punchPlaces, S.punchAt);
+  if (hit === 'punch') text.punches = punchPlan(S.script, keep, S.chosen, S.punchPlaces, S.punchAt, S.times, stops);
   shown = ''; showText();
 }
 function endDrag() {
@@ -635,7 +686,7 @@ const choose = (id, v) => { for (const b of $(id).children) { b.setAttribute('ro
 function hear(...t) {                                                      // from, to, and a second from, to
   P.stop();
   P.back = D.srcToOut(t[0], keep);
-  P.only = D.joinRanges([[t[0], t[1]], [t[2] ?? 0, t[3] ?? 0]].map(([a, b]) => [Math.max(0, a), Math.min(V.duration, b)])); P.buf = null; P.pos = 0;
+  P.only = D.joinRanges([[t[0], t[1]], [t[2] ?? 0, t[3] ?? 0]].map(([a, b]) => { const [lo, hi] = bounds(a, b); return [Math.max(lo, a), Math.min(hi, b)]; })); P.buf = null; P.pos = 0;
   P.start();
 }
 
@@ -643,7 +694,8 @@ function hear(...t) {                                                      // fr
 let own = false, turnOf = 0;                                               // own: cutting a part yourself; turnOf: which repeat is shown
 function startSelection(from, to) {
   P.stop();
-  sel = [Math.max(0, from), Math.min(V.duration, to)];
+  const [lo, hi] = bounds(from, to);
+  sel = [Math.max(lo, from), Math.min(hi, to)];
   line.stretch(Math.min(Math.max(line.pps, 40), Math.max(10, line.c.clientWidth * 0.62 / (sel[1] - sel[0]))));   // both handles in view
   line.center((sel[0] + sel[1]) / 2);
   P.pos = D.srcToOut(sel[0], keep); P.show(true, sel[0]);
@@ -656,7 +708,7 @@ function selectTalk(src) {
   const i = repeats.findIndex((r) => src >= r.from && src <= r.to);
   if (i >= 0) { showRepeat(i); return true; }                              // a suggested cut, or one to put back
   if (S.manual.some(([a, b]) => src >= a && src <= b)) return false;       // cut already
-  const part = D.talkAt(sound()?.db || V.db, V.duration, src, S.offsetDb);
+  const [lo, hi] = bounds(src), part = D.talkAt((sound()?.db || V.db).subarray(Math.round(lo * 50), Math.ceil(hi * 50)), hi - lo, src - lo, S.offsetDb)?.map((t) => t + lo);
   if (!part) return false;
   // Not into what is cut already on either side
   const gone = [...S.manual, ...activeRepeats().map((r) => [r.from, r.to])];
@@ -708,7 +760,7 @@ function drawRepeats() {
 /** Black and white, sentence by sentence or for a part chosen on the timeline. Kept in the original video's seconds. */
 const partOf = ({ from, to }) => [D.outToSrc(from + 1e-3, keep), D.outToSrc(to - 2e-3, keep) + 1e-3];
 const inMono = (s) => { const [a, b] = partOf(s), real = (x, y) => D.srcToOut(y, keep) - D.srcToOut(x, keep); return S.mono.reduce((n, [x, y]) => n + Math.max(0, real(Math.max(a, x), Math.min(b, y))), 0) > real(a, b) / 2; };
-function setMono(part, on) { change((s) => { s.mono = on ? D.addPart(s.mono, part, keep) : D.subtract(s.mono, [D.toEdges(part, keep)]); }); }
+function setMono(part, on) { change((s) => { if (V.clips) s.mono = on ? D.joinRanges([...s.mono, part]) : D.subtract(s.mono, [part]); else s.mono = on ? D.addPart(s.mono, part, keep) : D.subtract(s.mono, [D.toEdges(part, keep)]); }); }
 let greying = false;                                                       // choosing a part on the timeline
 function drawMono() {
   $('monoSelect').hidden = greying; $('monoSelecting').hidden = !greying; $('monoList').hidden = greying; $('monoNote').hidden = greying;
@@ -747,11 +799,12 @@ function drawEnds() {
   $('musicStart').max = Math.max(0, Math.floor(m.duration - 5)); $('musicStart').value = m.start; $('musicStartV').textContent = clockText(m.start);
   drawSongs();
 }
+const onChoice = (id, fn) => $(id).addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) fn(b.dataset.v); });
 const small = (t) => { const s = document.createElement('small'); s.textContent = t; return s; };
 const seen = new Set();                                                    // tools that were opened for this video
 function draw() {
   const total = full();
-  whole = [[0, V.duration]];
+  whole = V.clips ? talkers().map((c) => [c.from, c.to]) : [[0, V.duration]];
   $('undo').disabled = !history.length; $('redo').disabled = !undone.length;
   $('cleanOn').checked = S.clean; choose('strength', S.strength); $('compare').disabled = !S.clean;
   $('compare').textContent = P.original ? 'Listen to the cleaned sound' : 'Listen to the original sound';
@@ -763,7 +816,7 @@ function draw() {
   for (const [id, v] of [['minSilence', S.minSilence], ['pad', S.pad], ['offset', S.offsetDb]]) { $(id).value = v; $(id).disabled = S.preset === 'Off'; }
   $('minSilenceV').textContent = `${S.minSilence.toFixed(2)} s`; $('padV').textContent = `${S.pad.toFixed(2)} s`;
   $('offsetV').textContent = S.offsetDb < -26 ? 'keep more' : S.offsetDb > -18 ? 'cut more' : 'normal';
-  const cut = V.duration - D.totalOf(V.speechParts);
+  const cut = recorded() - D.totalOf(V.speechParts);
   $('pauseNote').textContent = S.preset === 'Off' ? 'Pauses are kept.' : `${cut.toFixed(1)} s of pauses removed. If soft words get cut, move Quiet speech to the left.`;
 
   choose('sens', S.likeness);
@@ -785,12 +838,12 @@ function draw() {
   drawMono();
   choose('ratio', S.shape); choose('fill', S.fill ? 1 : 0); $('move').value = S.move;
   $('fitting').hidden = S.shape === 'original'; $('moveRow').hidden = !S.fill;
-  drawScript(); drawTextTabs(); drawEnds(); layoutFrame();
+  drawBroll(); drawScript(); drawTextTabs(); drawEnds(); layoutFrame();
 
   choose('size', S.size);
   const [w, h] = outputSize(view(), S.size, S.shape, S.fill);
   $('exportNote').textContent = `${w} × ${h}, ${V.fps} frames per second, ${clockText(total)} long. Keep the app open while it saves.`;
-  const done = { noise: S.clean, steady: S.steady.on, pauses: seen.has('pauses'), repeats: seen.has('repeats'), subs: S.subs && S.script.takes.length > 0, punch: S.chosen.length > 0, zoom: seen.has('zoom'), mono: S.mono.length > 0, hook: !!hook, outro: !!outro, music: !!S.music.id };
+  const done = { noise: S.clean, steady: S.steady.on, pauses: seen.has('pauses'), repeats: seen.has('repeats'), subs: S.subs && S.script.takes.length > 0, punch: S.chosen.length > 0, zoom: seen.has('zoom'), mono: S.mono.length > 0, hook: !!hook, outro: !!outro, music: !!S.music.id, broll: S.over.length + S.alone.length > 0 };
   for (const b of $('tools').children) b.classList.toggle('done', done[b.dataset.tab]);
   drawPick(); line.draw();
 }
@@ -890,7 +943,8 @@ function drawHeard() {
     ? `Check the lines and press Edit to correct one. ${total ? `Your script helped with the spelling in ${total} of ${takes.length} lines.` : S.script.made === 'english' && S.script.language !== 'english' ? 'The English is the app\'s own translation and can be wrong, so read every line.' : S.script.text.trim() ? 'None of it sounded like your script, so your script was not used.' : 'Your corrections are remembered for the next video.'}`
     : 'No speech was heard in this video.';
   if (editing !== null && document.activeElement?.closest?.('.edit')) return;   // do not take the line away while typing
-  $('scriptList').replaceChildren(...takes.map((t) => {
+  const inOrder = V.clips ? takes.toSorted((a, b) => D.srcToOut(a.from, keep) - D.srcToOut(b.from, keep)) : takes;
+  $('scriptList').replaceChildren(...inOrder.map((t) => {
     if (editing === t.line) return editRow(t);
     const li = row(lines[t.line], clockText(D.srcToOut(t.from, keep)), ['Play', '', () => hear(t.from - 0.06, t.to + 0.1)], ['Edit', '', () => { editing = t.line; draw(); $('scriptList').querySelector('.edit input')?.focus(); }]);
     const swapped = notes[t.line]?.swapped;
@@ -941,8 +995,8 @@ const listen = (data, pack) => new Promise((ok, no) => {
 async function transcribe() {
   $('scriptText').blur();
   if (!phone?.hear) return toast('Transcribing works in the Android app.');
-  if (!keep.length) return toast('Everything is cut. Lower a setting or press Undo.');
-  const { text, language, into } = S.script, abroad = toEnglish(), edit = keep, mine = V;
+  if (!talk.length) return toast(V.clips && !talkers().length ? 'None of your clips is marked “I talk”.' : 'Everything is cut. Lower a setting or press Undo.');
+  const { text, language, into } = S.script, abroad = toEnglish(), edit = talk, mine = V;
   let stopped = false;
   const stop = () => { stopped = true; busy('Stopping…'); };
   P.stop(); phone.awake(true); busy('Getting ready to listen…', stop);
@@ -954,7 +1008,7 @@ async function transcribe() {
       if (stopped || V !== mine) return;
     }
     busy('Placing every word…');
-    const pauses = edit.slice(1).map(([from], k) => ({ at: D.srcToOut(from, edit), length: from - edit[k][1] }));
+    const pauses = edit.slice(1).map(([from], k) => ({ at: D.srcToOut(from, edit), length: from > edit[k][1] ? from - edit[k][1] : 1 }));
     const { lines } = await run('transcript', { pcm, heard, script: text, language, abroad, desktop: abroad || language === 'english' ? null : myWords(language), fixes: remembered('spellings')?.[abroad ? 'english' : language] || {}, pauses }, tick);
     // From the edited sound back to the original video, inside the part where the word begins.
     const place = (w) => {
@@ -990,7 +1044,7 @@ async function matchScript() {
   if (!text.trim()) return toast('Paste your script or open a .txt file first.');
   P.stop(); phone?.awake(true); busy('Matching your script to the video…');
   try {
-    const { lines, takes } = await run('match', { ...sound(), text, language }, tick);
+    const { lines, takes } = await run('match', { pcm: talkPcm(sound().pcm), db: talkDb(sound().db), text, language }, tick);
     change((s) => { s.script = { text, language, into: S.script.into, heard: false, lines, takes, notes: [] }; });
     if (takes.length) { $('setup').open = false; $('panels').scrollTop = 0; }
     if (!takes.length) toast('No sentence of the script was found in this video.');
@@ -1020,12 +1074,12 @@ function keepNow() {
   if (!V?.ready) return;
   const edit = V.project + JSON.stringify([S, [...seen]]);
   if (P.playing && edit === keptEdit) return;
-  const text = JSON.stringify({ of: signature(V.file), name: V.file.name, S, pos: P.only ? P.back : P.pos, seen: [...seen] });
+  const text = JSON.stringify({ of: V.of, name: V.name, ...(V.clips && { clips: V.clips.map(({ id, name, size, from }) => ({ id, name, size, from })) }), S, pos: P.only ? P.back : P.pos, seen: [...seen] });
   if (text === keptText) return;
   try {
     keepWork(V.project, text);
     keptText = text; keptEdit = edit;
-    keepCard({ ...V.card, id: V.project, of: signature(V.file), duration: V.duration, length: full(), edited: Date.now(), picture: (V.card.picture ||= smallPicture()) });
+    keepCard({ ...V.card, id: V.project, of: V.of, clips: V.clips && S.clips.length, duration: recorded(), length: full(), edited: Date.now(), picture: (V.card.picture ||= smallPicture()) });
     keepFailed = false;
   } catch (e) { console.error(e); if (!keepFailed) toast(`Your work could not be saved: ${e.message}. Make some room on the phone.`); keepFailed = true; }
 }
@@ -1043,11 +1097,11 @@ setInterval(keepNow, 3000);
 
 /** Puts the kept choices back, with everything they need. What cannot be made again is switched off, and said. */
 async function putBack(work) {
-  const s = filled(work.S), of = signature(V.file), lost = [];
+  const s = filled(work.S), { of } = V, lost = [];
   if (s.clean) {
     const kept = await keptPart(V.project, 'clean', of);
-    if (kept?.strength === s.strength) { busy('Getting your work back…'); V.cleaned = { [s.strength]: { pcm: kept.pcm, ...await run('analyse', { pcm: kept.pcm }) } }; }
-    else if (!(await ensureClean(s.strength))) { s.clean = false; lost.push('the cleaned sound'); }
+    if (kept?.strength === s.strength && !V.clips) { busy('Getting your work back…'); V.cleaned = { [s.strength]: { pcm: kept.pcm, ...await run('analyse', { pcm: kept.pcm }) } }; }
+    else if (!(await ensureClean(s.strength, s, kept))) { s.clean = false; lost.push('the cleaned sound'); }
   }
   if (s.steady.on) {
     V.shake = await keptPart(V.project, 'shake', of);
@@ -1058,6 +1112,30 @@ async function putBack(work) {
   P.pos = 0; refresh();
   P.seek(Math.min(work.pos || 0, full()));
   if (lost.length) toast(`Your work is back, but without ${lost.join(' and ')}. You can switch it on again.`);
+}
+
+/** The video that was open makes room for another one. */
+function letGo() {
+  if (!V) return;
+  for (const u of [V.url, V.lightUrl]) if (u) URL.revokeObjectURL(u);
+  for (const c of V.clips || [V]) c.input.dispose();
+}
+/** Shows V in the editor, with its kept work if there is some. */
+async function begin(work) {
+  S = defaults(); song = null; songStop(); overlaid = 'old'; history = []; undone = []; seen.clear(); pick = null; whole = [[0, V.duration]]; line.pps = 62; line.at = 0;
+  if (V.clips) S.clips = work?.S.clips || V.clips.map(({ id, talk }) => ({ id, talk }));
+  S.subSize = usualSize(V);                               // the sample's size; tall videos need larger letters
+  await Promise.all([...FONTS, ...HOOK_FONTS].map((f) => document.fonts.load(f, 'Aaअ'))); sel = null; keep = []; alones = []; top = []; stops = []; P.pos = 0; P.original = false;
+  for (const n of ['broll', 'clips']) $('tools').querySelector(`[data-tab=${n}]`).hidden = !V.clips;
+  $('start').hidden = $('clips').hidden = true; $('editor').hidden = false; $('done').hidden = true;
+  $('find').hidden = true; P.whole = null;
+  picture.open(V.url);
+  openTab(null);
+  refresh();
+  await V.lay;                                                             // before anything can be played, so it does not slow that down
+  if (work) await putBack(work);
+  V.ready = true; keepNow();
+  drawThumbs(V);
 }
 
 /** card: the project this video belongs to, with its work; without it a new project begins. */
@@ -1075,23 +1153,12 @@ async function load(file, card, work) {
     for (const v of raw) if (Math.abs(v) > peak) peak = Math.abs(v);
     if (peak < 0.001) throw new Error('The sound in this video is silent, so there are no pauses to find.');
     P.stop(); keepNow();
-    if (V) { for (const u of [V.url, V.lightUrl]) if (u) URL.revokeObjectURL(u); V.input.dispose(); }
+    letGo();
     card ??= { id: newProject(), name: file.name.replace(/\.[^.]*$/, '') };
     phone?.own?.(card.id);
-    V = { ...src, file, project: card.id, card, raw, db, peaks, lufs, peak, cleaned: {}, repeats: [], thumbs: [], url: URL.createObjectURL(file) };
+    V = { ...src, of: signature(file), name: file.name, project: card.id, card, raw, db, peaks, lufs, peak, cleaned: {}, repeats: [], thumbs: [], url: URL.createObjectURL(file) };
     V.lay = layOf(V, V.url);
-    S = defaults(); song = null; songStop(); overlaid = 'old'; history = []; undone = []; seen.clear(); pick = null; whole = [[0, V.duration]]; line.pps = 62; line.at = 0;
-    S.subSize = usualSize(V);                               // the sample's size; tall videos need larger letters
-    await Promise.all([...FONTS, ...HOOK_FONTS].map((f) => document.fonts.load(f, 'Aaअ'))); sel = null; keep = []; P.pos = 0; P.original = false;
-    $('start').hidden = true; $('editor').hidden = false; $('done').hidden = true;
-    $('find').hidden = true; P.whole = null;
-    picture.open(V.url);
-    openTab(null);
-    refresh();
-    await V.lay;                                                           // before anything can be played, so it does not slow that down
-    if (work) await putBack(work);
-    V.ready = true; keepNow();
-    drawThumbs(V);
+    await begin(work);
     await firstLight(V);
     busy();
     trimParts(projects().map((p) => p.id));
@@ -1117,7 +1184,7 @@ async function drawThumbs(mine) {
  * again, because without the copy the full video has to play, and that can be very slow.
  */
 async function makeLight(mine, onPart) {
-  const note = $('lightNote'), pause = (ms) => new Promise((ok) => setTimeout(ok, ms)), of = signature(mine.file);
+  const note = $('lightNote'), pause = (ms) => new Promise((ok) => setTimeout(ok, ms)), { of } = mine;
   const ready = async () => { while (V === mine && (P.playing || saving || document.hidden || (!onPart.first && !$('busy').hidden))) await pause(200); return V === mine; };
   note.onclick = null;
   let copy = await keptPart(mine.project, 'light', of);
@@ -1165,7 +1232,7 @@ async function lookForRepeats() {
   const mine = V, limit = S.likeness;
   V.repeatsBusy = true; draw();
   try {
-    const found = await run('repeats', { pcm: V.raw, db: V.db, limit });
+    const found = await run('repeats', { pcm: talkPcm(V.raw), db: talkDb(V.db), limit });
     if (V !== mine || S.likeness !== limit) return;
     V.repeats = found;
   } catch (e) { toast(e.message); }
@@ -1174,18 +1241,438 @@ async function lookForRepeats() {
   if (tool === 'repeats' && !own && !P.playing) nextRepeat();
 }
 
-async function ensureClean(strength) {
-  if (V.cleaned[strength]) return true;
+/** kept: what was cleaned before the app was closed. In a vlog only the talking is cleaned, clip by clip. */
+async function ensureClean(strength, s = S, kept = null) {
+  const have = V.cleaned[strength], who = V.clips ? talking(s.clips, V.clips) : [];
+  if (have && who.every((c) => have.who.includes(c.id))) return true;
   P.stop(); phone?.awake(true);
   busy('Cleaning the sound on your phone…');
   try {
-    V.cleaned = { [strength]: await run('clean', { pcm: V.raw, strength }, tick) };
-    keepPart(V.project, 'clean', signature(V.file), { strength, pcm: V.cleaned[strength].pcm });
+    if (V.clips) {
+      const before = have || (kept?.strength === strength ? kept : null), pcm = before ? before.pcm.slice() : V.raw.slice(), done = [...before?.who || []], todo = who.filter((c) => !done.includes(c.id));
+      for (const [i, c] of todo.entries()) {
+        const a = Math.round(c.from * D.RATE);
+        pcm.set((await run('clean', { pcm: V.raw.slice(a, Math.round(c.to * D.RATE)), strength }, (p) => tick((i + p) / todo.length))).pcm, a); done.push(c.id);
+      }
+      V.cleaned = { [strength]: { ...await run('analyse', { pcm }), pcm, who: done } };
+    } else V.cleaned = { [strength]: await run('clean', { pcm: V.raw, strength }, tick) };
+    keepPart(V.project, 'clean', V.of, { strength, pcm: V.cleaned[strength].pcm, who: V.cleaned[strength].who });
     return true;
   }
   catch (e) { console.error(e); toast(`The sound could not be cleaned: ${e.message}`); return false; }
   finally { busy(); phone?.awake(false); }
 }
+
+// ---------------------------------------------------------------- the vlog: its clips
+// board: the clips screen. list: [{id, name, size, file, talk, state, ...what openVideo gives}] in the vlog's order.
+let opened = null, naming = null, dropping = null;                         // the project whose video is awaited; the one being renamed; the one to delete
+let board = null, claiming = null;                                         // claiming: a kept vlog that waits for its clips
+const numberOf = (c) => V.clips.findIndex((x) => x.id === c.id) + 1;
+const later = (p) => `${Math.round(p * 100)}%`;
+/** Asks for clips. Files picked for a kept vlog go to that vlog. */
+const askClips = () => $('clipFiles').click();
+$('pickVlog').onclick = () => { board = claiming = opened = null; askClips(); };
+$('clipFiles').onchange = () => {
+  const files = [...$('clipFiles').files]; $('clipFiles').value = '';
+  if (!files.length) return;
+  if (claiming) return claim(files);
+  if (!board) { board = { id: newProject(), list: [], fresh: true }; $('start').hidden = true; $('clips').hidden = false; $('startMsg').textContent = ''; }
+  addClips(files);
+};
+function openBoard() {
+  P.stop(); songStop();
+  board = { id: V.project, list: S.clips.map(({ id, talk }) => ({ ...V.clips.find((c) => c.id === id), talk, state: 'ready' })) };
+  $('editor').hidden = true; $('clips').hidden = false; drawBoard();
+}
+function addClips(files) {
+  const mine = board, known = new Set(mine.list.map(signature)), fresh = files.filter((f) => !known.has(signature(f)));
+  if (fresh.length < files.length) toast(files.length - fresh.length === 1 ? 'One clip was in the list already.' : 'Some clips were in the list already.');
+  fresh.sort((a, b) => a.lastModified - b.lastModified || byName.compare(a.name, b.name));
+  for (const file of fresh) mine.list.push({ id: `c${newProject()}${mine.list.length}`, name: file.name, size: file.size, file, talk: false, state: 'waiting' });
+  drawBoard();
+  mine.work = (mine.work || Promise.resolve()).then(async () => {          // one after the other, so the phone keeps up
+    for (const c of mine.list.filter((x) => x.state === 'waiting')) {
+      if (board !== mine || !mine.list.includes(c)) continue;
+      c.state = 'reading'; drawBoard();
+      try {
+        await readClip(c);
+        if (!c.asked) c.talk = c.audio ? await run('talks', { pcm: c.pcm }) > 0.3 : false;
+        c.state = 'ready';
+      } catch (e) { console.error(e); c.state = 'bad'; c.why = e.message; }
+      if (board === mine) drawBoard();
+    }
+  });
+}
+/** Opens a clip: its picture, its sound and which way up it is. */
+async function readClip(c) {
+  Object.assign(c, await openVideo(c.file, true));
+  const url = URL.createObjectURL(c.file);
+  try { c.lay = Promise.resolve(await layOf(c, url)); } finally { URL.revokeObjectURL(url); }
+  c.pcm = await readAudio(c, () => {});
+  c.picture = await firstPicture(c);
+}
+function drawBoard() {
+  const { list } = board, busyNow = list.some((c) => ['waiting', 'reading'].includes(c.state)), good = list.filter((c) => c.state === 'ready');
+  for (const [id, talk] of [['clipsTalk', true], ['clipsBroll', false]]) {
+    const mine = list.filter((c) => c.talk === talk);
+    $(id).replaceChildren(...mine.map((c) => clipRow(c)));
+    if (!mine.length) $(id).append(row('No clips yet', busyNow ? 'The app is still listening to your clips.' : `Tap “${talk ? 'B-roll' : 'I talk'}” on a clip to move it here.`));
+  }
+  $('clipsNote').textContent = busyNow ? `Listening to your clips, to sort them… ${list.filter((c) => c.state !== 'waiting').length} of ${list.length}` : 'The app sorted your clips by listening. Tap the label of a clip to change it.';
+  $('clipsGo').disabled = busyNow || !good.length;
+}
+function clipRow(c) {
+  const li = document.createElement('li'), text = document.createElement('div'), button = (cls, html, label, fn) => { const b = document.createElement('button'); b.className = cls; b.innerHTML = html; if (label) b.setAttribute('aria-label', label); b.onclick = fn; return b; };
+  const old = V?.clips && !board.fresh ? V.clips.length : 0, n = (old && numberOf(c)) || board.list.filter((x) => !old || !numberOf(x)).indexOf(c) + 1 + old;
+  text.textContent = `Clip ${n}`;
+  text.append(small(c.state === 'bad' ? `This clip cannot be used: ${c.why}` : c.duration ? minutes(c.duration) + (c.audio ? '' : ', without sound') : 'Reading…'));
+  const grip = button('grip', icon('grip'), `Move clip ${n}`);
+  grip.onkeydown = (e) => { const by = { ArrowUp: -1, ArrowDown: 1 }[e.key]; if (by) { e.preventDefault(); if (moveClip(c, by)) { drawBoard(); } } };
+  grip.onpointerdown = (e) => liftClip(e, c, li);
+  li.append(grip, c.picture || document.createElement('i'), text);
+  if (c.state !== 'bad') li.append(button(`role${c.talk ? '' : ' over'}`, `${icon(c.talk ? 'talk' : 'broll')}${c.talk ? 'I talk' : 'B-roll'}`, `Clip ${n}: ${c.talk ? 'I talk. Make it B-roll' : 'B-roll. I talk in it'}`, () => { c.talk = !c.talk; c.asked = true; drawBoard(); }));
+  li.append(button('round', icon('trash'), `Remove clip ${n}`, () => { board.list = board.list.filter((x) => x !== c); drawBoard(); }));
+  return li;
+}
+/** Moves a clip past the next one of its own kind. */
+function moveClip(c, by) {
+  const { list } = board, mine = list.filter((x) => x.talk === c.talk), other = mine[mine.indexOf(c) + by];
+  if (!other) return false;
+  const i = list.indexOf(c), j = list.indexOf(other);
+  [list[i], list[j]] = [other, c];
+  return true;
+}
+function liftClip(e, c, li) {
+  e.preventDefault();
+  let from = e.clientY;
+  li.classList.add('lifted');
+  const move = (m) => {
+    let by = m.clientY - from;
+    for (const step of [-1, 1]) {
+      const next = step < 0 ? li.previousElementSibling : li.nextElementSibling;
+      if (next && by * step > next.offsetHeight / 2 && moveClip(c, step)) { const h = next.offsetHeight * step; if (step < 0) next.before(li); else next.after(li); from += h; by -= h; }
+    }
+    li.style.transform = `translateY(${by}px)`;
+  };
+  const end = () => { removeEventListener('pointermove', move); removeEventListener('pointerup', end); removeEventListener('pointercancel', end); if (board) drawBoard(); };
+  addEventListener('pointermove', move); addEventListener('pointerup', end); addEventListener('pointercancel', end);
+}
+$('clipsAdd').onclick = askClips;
+$('clipsBack').onclick = () => {
+  const { fresh, list } = board, open = V?.clips || [];
+  for (const c of list) if (!open.some((o) => o.id === c.id)) c.input?.dispose();
+  board = null; $('clips').hidden = true;
+  if (fresh) { $('start').hidden = false; drawHome(); } else { $('editor').hidden = false; openTab(null); }
+};
+$('clipsGo').onclick = async () => {
+  const list = board.list.filter((c) => c.state === 'ready'), order = list.map(({ id, talk }) => ({ id, talk })), fresh = list.filter((c) => !board.fresh && !V.clips.some((o) => o.id === c.id));
+  if (board.fresh) return makeVlog(list, { id: board.id, name: `Vlog, ${new Date().toLocaleDateString([], { day: 'numeric', month: 'long' })}` }, null);
+  const who = (o) => o.filter((x) => x.talk).map((x) => x.id).sort().join(), other = who(order) !== who(S.clips), before = S;
+  if (JSON.stringify(order) === JSON.stringify(S.clips)) return $('clipsBack').click();
+  /** Without a clip, the B-roll made from it goes too. */
+  const apply = (s) => { const has = (b) => order.some((o) => o.id === clipAt([...V.clips], b.src).id); s.clips = order; s.over = s.over.filter(has); s.alone = s.alone.filter(has); };
+  if (fresh.length) {
+    const work = { S: structuredClone(S), pos: P.pos, seen: [...seen] };
+    apply(work.S);
+    await makeVlog([...V.clips, ...fresh], V.card, work);
+  } else {
+    if (S.clean && !(await ensureClean(S.strength, { ...S, clips: order }))) return;
+    board = null; $('clips').hidden = true; $('editor').hidden = false; openTab(null);
+    change(apply);
+    if (other) lookForRepeats();
+  }
+  if (other && before.script.heard) toast('Transcribe again, so that the subtitles fit your clips.');
+};
+
+/** Puts the clips together and opens them in the editor. list: in the order in which they came, talking or not. */
+async function makeVlog(list, card, work) {
+  phone?.awake(true);
+  const stop = { now: false }, cancel = () => { stop.now = true; busy('Stopping…'); };
+  try {
+    const old = V?.project === card.id ? V : null, first = old || list.find((c) => c.talk) || list[0], { width, height, fps } = first, clips = [];
+    if (old) keepNow();
+    for (const c of list) { const from = c.from ?? nextFrom([...list, ...clips].filter((x) => x.from !== undefined)); Object.assign(c, { from, to: from + c.duration }); clips.push(c); }
+    clips.sort((a, b) => a.from - b.from);
+    const size = { width, height };
+    for (const [i, c] of clips.entries()) {
+      const of = `${signature(c)}|${width}x${height}`;
+      if (c.lightOf === of) continue;
+      const say = `Getting clip ${i + 1} of ${clips.length} ready for smooth playback, once for each clip…`;
+      busy(say, cancel);
+      let light = await keptPart(card.id, `light:${c.id}`, of);
+      for (let tries = 0; !light && tries < 4; tries++) {
+        try { light = await lightCopy(c, (p) => { $('busyMsg').textContent = `${say} ${later(p)}`; tick((i + p) / clips.length); }, async () => { while (document.hidden && !stop.now) await new Promise((ok) => setTimeout(ok, 300)); return !stop.now; }, size); }
+        catch (e) { console.error(e); if (tries === 3) throw e; await new Promise((ok) => setTimeout(ok, 800)); continue; }
+        if (!light && !stop.now) throw new Error('this phone cannot make the small copy for the preview');
+        if (light) keepPart(card.id, `light:${c.id}`, of, light);
+        if (stop.now) return;
+      }
+      Object.assign(c, { light, lightOf: of });
+    }
+    busy('Putting your clips together…');
+    const url = URL.createObjectURL(await joinCopies(clips)), duration = Math.max(...clips.map((c) => c.to)), raw = new Float32Array(Math.ceil(duration * D.RATE) + 1);
+    for (const c of clips) { const a = Math.round(c.from * D.RATE), pcm = c.pcm || old.raw.subarray(a, Math.round(c.to * D.RATE)); raw.set(pcm.subarray(0, raw.length - a), a); }
+    const { db, peaks, lufs } = await run('analyse', { pcm: raw });
+    let peak = 0;
+    for (const v of raw) if (Math.abs(v) > peak) peak = Math.abs(v);
+    P.stop();
+    if (old) URL.revokeObjectURL(old.url); else { keepNow(); letGo(); }
+    for (const c of clips) c.pcm = null;                                   // it is in raw now
+    V = { clips, width, height, fps, duration, of: clips.map(signature).join('/'), name: card.name, project: card.id, card: { ...card }, raw, db, peaks, lufs, peak, cleaned: {}, repeats: [], thumbs: [], url, lay: Promise.resolve(0) };
+    phone?.ownClips?.(card.id, JSON.stringify(clips.map((c) => ({ clip: c.id, of: signature(c) }))));
+    board = null;
+    await begin(work);
+    busy();
+    trimParts(projects().map((p) => p.id));
+    await lookForRepeats();
+  } catch (e) {
+    console.error(e); busy();
+    toast(`The clips could not be put together: ${e.message}`);
+    if ($('editor').hidden && !board) goHome();
+  } finally { busy(); phone?.awake(false); }
+}
+
+/** Opens a kept vlog. Android hands over the clips it may still read; the others have to be chosen again. */
+async function openVlog(p) {
+  const work = keptWork(p.id);
+  opened = null;
+  if (!work?.clips) { $('startMsg').textContent = 'The edits of this project could not be read.'; return; }
+  const used = work.clips.filter((c) => work.S.clips.some((o) => o.id === c.id)), how = JSON.parse(phone?.gather?.(p.id, JSON.stringify(used.map((c) => ({ clip: c.id, of: signature(c) })))) || '[]');
+  claiming = { p, work, want: used, have: new Map() };
+  const mine = claiming;
+  busy('Opening your clips…');
+  for (const [i, c] of used.entries()) {
+    if (how[i] !== 'copy') continue;
+    try { const r = await fetch(`/project/${p.id}x${c.id}`); if (r.ok) mine.have.set(c.id, new File([await r.blob()], c.name, { type: 'video/mp4' })); } catch (e) { console.error(e); }
+  }
+  busy();
+  if (how.includes('file')) askClips(); else claim([]);
+}
+/** Goes on once every clip is there. */
+async function claim(files) {
+  const mine = claiming, { p, work, want, have } = mine;
+  for (const f of files) { const c = want.find((x) => !have.has(x.id) && x.size === f.size); if (c) have.set(c.id, f); }
+  const lost = want.filter((c) => !have.has(c.id));
+  if (lost.length) {
+    $('startMsg').textContent = `${lost.length === want.length ? 'The clips' : lost.length === 1 ? 'One clip' : `${lost.length} clips`} of “${p.name}” could not be opened by ${lost.length === 1 ? 'itself' : 'themselves'}. Choose ${lost.length === 1 ? 'it' : 'them'} once, and your edits come back: ${lost.map((c) => c.name).join(', ')}.`;
+    $('find').hidden = false; $('find').onclick = () => { claiming = mine; askClips(); };
+    return;
+  }
+  claiming = null; $('find').hidden = true; $('startMsg').textContent = '';
+  phone?.awake(true);
+  try {
+    const list = [];
+    for (const [i, c] of want.entries()) {
+      busy(`Opening clip ${i + 1} of ${want.length}…`); tick(i / want.length);
+      const item = { ...c, file: have.get(c.id), talk: work.S.clips.find((o) => o.id === c.id).talk };
+      await readClip(item); list.push(item);
+    }
+    await makeVlog(list, { ...p }, work);
+  } catch (e) { console.error(e); busy(); $('startMsg').textContent = `A clip could not be opened: ${e.message}`; }
+  finally { phone?.awake(false); }
+}
+
+// ---------------------------------------------------------------- the vlog: B-roll
+let chosenLines = null, placing = null;                                    // the first and last sentence chosen; the B-roll being chosen: {kind, id, a, b, at, most, src, len, sound}
+const brollOf = (id) => [...S.over, ...S.alone].find((b) => b.id === id);
+const newBroll = () => `b${newProject()}`;
+/** What is said, in the vlog's order: [{a, b, text, from, to, clip}], a and b in the original. Without subtitles the parts between the pauses. */
+function sayings() {
+  const said = S.script.takes.map((t) => ({ a: t.from, b: t.to, text: S.script.lines[t.line] }));
+  return (said.length ? said : spans.map((s) => { const [a, b] = partOf(s); return { a, b, text: '' }; }))
+    .map((s) => ({ ...s, from: D.srcToOut(s.a, keep), to: D.srcToOut(s.b, keep), clip: clipAt(V.clips, s.a) }))
+    .filter((s) => s.to - s.from > 0.15 && talk.some(([a, b]) => s.a < b && s.b > a)).sort((x, y) => x.from - y.from);
+}
+/** The place before sentence i, as a moment of the original. null: after everything. */
+function gapAt(list, i) {
+  const s = list[i], last = list[i - 1];
+  return !s ? null : last?.clip === s.clip ? (last.b + s.a) / 2 : s.clip.from;
+}
+function drawBroll() {
+  if (tool !== 'broll') return;
+  $('brList').hidden = !!placing; $('brEdit').hidden = !placing;
+  if (placing) return drawPlacing();
+  const list = sayings(), out = [], done = new Set();
+  $('brNote').textContent = !V.clips.length ? '' : list.length ? `Tap sentences to put B-roll on top of them, or + to play B-roll between them.${S.script.takes.length ? '' : ' Transcribe first to see your words here.'}` : 'No talking yet. Press + to put B-roll in your vlog.';
+  const gap = (i) => {
+    const end = list[i]?.from ?? Infinity;
+    for (const s of alones) if (!done.has(s.id) && s.to <= end + 0.05) {
+      done.add(s.id);
+      const li = document.createElement('li'), b = document.createElement('button');
+      b.className = 'alone'; b.textContent = `Clip ${numberOf(clipAt(V.clips, s.src))} on its own, ${(s.to - s.from).toFixed(1)} s`; b.onclick = () => editBroll(s.id); li.append(b); out.push(li);
+    }
+    const li = document.createElement('li'), b = document.createElement('button');
+    li.className = 'gap'; b.textContent = '+'; b.setAttribute('aria-label', `Play B-roll on its own ${list[i] ? `before ${list[i].text || clockText(list[i].from)}` : 'at the end'}`);
+    b.onclick = () => startPlacing({ kind: 'alone', at: gapAt(list, i), most: Infinity, len: 4, sound: 'full' });
+    li.append(b); out.push(li);
+  };
+  list.forEach((s, i) => {
+    gap(i);
+    if (list[i - 1]?.clip !== s.clip) { const li = document.createElement('li'); li.className = 'part'; li.textContent = `Clip ${numberOf(s.clip)}`; out.push(li); }
+    const li = document.createElement('li'), b = document.createElement('button'), text = document.createElement('span'), on = chosenLines && i >= chosenLines[0] && i <= chosenLines[1];
+    b.className = 'say'; b.setAttribute('aria-pressed', String(!!on)); text.textContent = s.text || `${clockText(s.from)} to ${clockText(s.to)}`;
+    b.append(small(minutes(s.from)), text);
+    const over = [...new Set(top.filter((t) => t.from < s.to - 0.1 && t.to > s.from + 0.1).map((t) => t.id))];
+    li.append(b);
+    for (const id of over) { const t = document.createElement('button'); t.className = 'over'; t.textContent = `Clip ${numberOf(clipAt(V.clips, brollOf(id).src))}`; t.setAttribute('aria-label', `${t.textContent} lies on top here. Change it`); t.onclick = () => editBroll(id); li.append(t); }
+    b.onclick = () => {
+      const [x, y] = chosenLines || [i, i];
+      chosenLines = !chosenLines ? [i, i] : on ? (x === y ? null : [i, i]) : [Math.min(x, i), Math.max(y, i)];
+      if (!P.playing) P.seek(Math.min(s.from + 0.05, s.to)); draw();
+    };
+    out.push(li);
+  });
+  gap(list.length);
+  const at = $('panels').scrollTop;
+  $('brLines').replaceChildren(...out); $('panels').scrollTop = at;
+  $('brBar').hidden = !chosenLines;
+  if (chosenLines) {
+    const [x, y] = chosenLines.map((i) => list[i]);
+    if (!x || !y) { chosenLines = null; $('brBar').hidden = true; return; }
+    $('brRange').textContent = `${chosenLines[1] - chosenLines[0] + 1} ${chosenLines[0] === chosenLines[1] ? 'sentence' : 'sentences'}, ${(y.to - x.from).toFixed(1)} s`;
+  }
+}
+$('brChoose').onclick = () => {
+  const list = sayings(), [i, j] = chosenLines, next = list[j + 1], y = list[j], a = list[i].a;
+  // Until the next sentence begins, so your face does not show for a moment in between
+  const b = next?.clip === y.clip && next.a - y.b < 1 ? next.a : Math.min(y.b + 0.25, y.clip.to), most = D.srcToOut(b - 1e-3, talk) - D.srcToOut(a, talk);
+  startPlacing({ kind: 'over', a, b, most, len: most, sound: 'soft' });
+};
+/** Opens the choice of the clip and its best part. */
+function startPlacing(p) {
+  const clips = V.clips.filter((c) => S.clips.some((o) => o.id === c.id && !o.talk));
+  if (!clips.length) { toast('Add a clip first, and mark it as B-roll.'); return; }
+  P.stop();
+  const used = new Set([...S.over, ...S.alone].map((b) => clipAt(V.clips, b.src)));
+  placing = { ...p };
+  if (p.src === undefined) takeClip(clips.find((c) => !used.has(c)) || clips[0]);
+  $('panels').scrollTop = 0; draw(); if (!P.playing) picture.still(placing.src + 0.02);
+}
+/** The part that shows at first: the middle of the clip, where the camera is steady. */
+function takeClip(c) {
+  const len = Math.min(placing.kind === 'over' ? placing.most : placing.len || 4, c.duration);
+  Object.assign(placing, { len, src: c.from + (c.duration - len) / 2 });
+}
+function editBroll(id) {
+  const b = brollOf(id), over = S.over.includes(b);
+  if (tool !== 'broll') openTab('broll');
+  if (!over) return startPlacing({ kind: 'alone', ...b, most: Infinity });
+  const most = D.srcToOut(b.b - 1e-3, talk) + 1e-3 - D.srcToOut(b.a, talk);
+  startPlacing({ kind: 'over', ...b, most, len: Math.min(most, clipAt(V.clips, b.src).to - b.src) });
+}
+function drawPlacing() {
+  const b = placing, now = clipAt(V.clips, b.src), over = b.kind === 'over';
+  $('brWhat').textContent = over ? 'This clip covers you while you go on talking.' : 'Your talking stops here, the clip plays, then your talking goes on.';
+  $('brClips').replaceChildren(...V.clips.filter((c) => S.clips.some((o) => o.id === c.id && !o.talk)).map((c) => {
+    const t = document.createElement('button'), pic = document.createElement('canvas'), label = document.createElement('span');
+    pic.width = c.picture.width; pic.height = c.picture.height; pic.getContext('2d').drawImage(c.picture, 0, 0);
+    t.setAttribute('role', 'radio'); t.setAttribute('aria-checked', String(c === now)); label.textContent = `Clip ${numberOf(c)} `; label.append(small(minutes(c.duration)));
+    t.append(pic, label); t.onclick = () => { takeClip(c); drawBroll(); P.stop(); picture.still(placing.src + 0.02); };
+    return t;
+  }));
+  $('brLen').textContent = `${b.len.toFixed(1)} of ${now.duration.toFixed(1)} s${over ? '' : ', drag the ends'}`;
+  choose('brSound', b.sound);
+  $('brHear').disabled = false; $('brDrop').hidden = !b.id; $('brPut').textContent = b.id ? 'Use this part' : over ? 'Put it on top' : 'Play it here';
+  if (over && b.len < b.most - 0.1) $('brWhat').textContent = `This clip is ${(b.most - b.len).toFixed(1)} s shorter than your sentences, so you show again after it.`;
+  drawStrip();
+}
+function drawStrip() {
+  const c = $('brStrip'), k = devicePixelRatio || 1, w = c.clientWidth, h = c.clientHeight, b = placing;
+  if (!w || !b) return;
+  c.width = Math.round(w * k); c.height = Math.round(h * k);
+  const g = c.getContext('2d'), clip = clipAt(V.clips, b.src), cell = h * 0.7, x = (t) => (t - clip.from) / clip.duration * w;
+  g.scale(k, k); g.beginPath(); g.roundRect(0, 0, w, h, 10); g.clip(); g.fillStyle = '#26262a'; g.fillRect(0, 0, w, h);
+  const mine = V.thumbs.filter((t) => clipAt(V.clips, t.t) === clip);
+  for (let i = 0; i * cell < w; i++) line.picture(g, { thumbs: mine.length ? mine : [{ t: 0, c: clip.picture }], turn: S.turn }, clip.from + (i + 0.5) * cell / w * clip.duration, i * cell, 0, cell, h, cell + 0.75);
+  const a = x(b.src), e = Math.max(a + 6, x(b.src + b.len)), grip = b.kind === 'alone' ? 12 : 3;
+  g.fillStyle = 'rgb(11 11 12 / .7)'; g.fillRect(0, 0, a, h); g.fillRect(e, 0, w - e, h);
+  g.fillStyle = b.kind === 'alone' ? '#5cc4a8' : '#7db8ff'; g.beginPath(); g.roundRect(a, 0, e - a, h, 8); g.roundRect(Math.min(a + grip, e - 3), 3, Math.max(0, e - a - 2 * grip), h - 6, 3); g.fill('evenodd');
+}
+{
+  const c = $('brStrip');
+  let hold = null;
+  c.onpointerdown = (e) => {
+    const r = c.getBoundingClientRect(), clip = clipAt(V.clips, placing.src), at = (e.clientX - r.left) / r.width * clip.duration + clip.from, near = 20 / r.width * clip.duration, { src, len, kind } = placing;
+    c.setPointerCapture(e.pointerId); P.stop();
+    const part = kind === 'alone' && Math.abs(at - src) < near ? 'from' : kind === 'alone' && Math.abs(at - src - len) < near ? 'to' : 'move';
+    if (part === 'move' && (at < src || at > src + len)) placing.src = Math.min(clip.to - len, Math.max(clip.from, at - len / 2));
+    hold = { x: e.clientX, src: placing.src, len, part, clip, per: clip.duration / r.width };
+    c.onpointermove(e);
+  };
+  c.onpointermove = (e) => {
+    if (!hold || !placing) return;
+    const by = (e.clientX - hold.x) * hold.per, { src, len, part, clip } = hold;
+    if (part === 'move') placing.src = Math.min(clip.to - len, Math.max(clip.from, src + by));
+    else if (part === 'from') { const d = Math.max(clip.from - src, Math.min(len - 0.5, by)); placing.src = src + d; placing.len = len - d; }
+    else placing.len = Math.max(0.5, Math.min(clip.to - src, len + by));
+    $('brLen').textContent = `${placing.len.toFixed(1)} of ${clip.duration.toFixed(1)} s${placing.kind === 'over' ? '' : ', drag the ends'}`;
+    drawStrip(); picture.still(part === 'to' ? placing.src + placing.len - 0.05 : placing.src + 0.02);
+  };
+  c.onpointerup = c.onpointercancel = () => { hold = null; };
+  new ResizeObserver(() => { if (placing) drawStrip(); }).observe(c);
+}
+onChoice('brSound', (v) => { placing.sound = v; drawPlacing(); });
+$('brHear').onclick = () => hear(placing.src, placing.src + placing.len);
+$('brCancel').onclick = () => { P.stop(); placing = null; draw(); P.show(true); };
+$('brDrop').onclick = () => { const { id } = placing; placing = null; dropBroll(id); };
+/** Makes room on top: other B-roll ends or begins where the new one lies. */
+function makeRoom(s, id, a, b) {
+  const [from, to] = [D.srcToOut(a, keep), D.srcToOut(b - 1e-3, keep)];
+  s.over = s.over.filter((o) => {
+    const x = D.srcToOut(o.a, keep), y = D.srcToOut(o.b - 1e-3, keep);
+    if (o.id === id || y <= from + 0.05 || x >= to - 0.05) return true;
+    if (x < from - 0.1) { o.b = a; return true; }
+    if (y > to + 0.1) { o.src += to - x; o.a = b; return clipAt(V.clips, o.src - 0.3).to - o.src > 0.3; }
+    return false;
+  });
+}
+$('brPut').onclick = () => {
+  const { kind, id = newBroll(), a, b, at, src, len, sound } = placing;
+  P.stop(); placing = null; chosenLines = null;
+  change((s) => {
+    const name = kind === 'over' ? 'over' : 'alone', it = kind === 'over' ? { id, src, a, b, sound } : { id, src, len, at, sound }, k = s[name].findIndex((x) => x.id === id);
+    if (kind === 'over') makeRoom(s, id, a, b);
+    if (k >= 0) s[name][s[name].findIndex((x) => x.id === id)] = it; else s[name].push(it);
+  });
+  const mine = listOf(kind).find((x) => x.id === id);
+  if (mine) P.seek(mine.from + 0.02);
+};
+function dropBroll(id) { P.stop(); pick = null; change((s) => { s.over = s.over.filter((b) => b.id !== id); s.alone = s.alone.filter((b) => b.id !== id); }); }
+
+/** B-roll moved on the timeline, or its ends. row: over which row the finger is, so it can go from on top to alone and back. */
+function moveBroll({ kind, id, part }, by, row) {
+  if (!moving) {
+    const list = sayings();
+    moving = { before: structuredClone(S), list: listOf(kind).map((x) => ({ ...x })), total: D.totalOf(keep), talk, alones, gaps: [...list, null].map((_, i) => gapAt(list, i)) };
+  }
+  const m = moving, it = m.list.find((x) => x.id === id), clip = clipAt(V.clips, it.src), len = it.to - it.from, whole = D.totalOf(m.talk), clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  S.over = structuredClone(m.before.over); S.alone = structuredClone(m.before.alone);
+  const b = brollOf(id), rest = m.list.filter((x) => x.id !== id), prev = rest.findLast((x) => x.from < it.from), next = rest.find((x) => x.from >= it.from);
+  const talkOut = (t) => clamp(t - m.alones.reduce((n, s) => n + Math.max(0, Math.min(t, s.to) - s.from), 0), 0, whole);
+  const gap = (t) => m.gaps.reduce((best, g) => { const far = (x) => Math.abs((x === null ? whole : D.srcToOut(x, m.talk)) - talkOut(t)); return far(g) < far(best) ? g : best; });
+  if (part === 'move' && row !== kind) {
+    S.over = S.over.filter((x) => x.id !== id); S.alone = S.alone.filter((x) => x.id !== id);
+    if (row === 'alone') S.alone.push({ id, src: it.src, len, at: gap(it.from + by), sound: b.sound === 'soft' ? 'full' : b.sound });
+    else if (whole > 0.5) {
+      const u = clamp(talkOut(it.from + by), 0, Math.max(0, whole - len)), a = D.outToSrc(u, m.talk), e = D.outToSrc(Math.min(whole, u + len) - 1e-3, m.talk) + 1e-3;
+      makeRoom(S, id, a, e); S.over.push({ id, src: it.src, a, b: e, sound: b.sound === 'full' ? 'soft' : b.sound });
+    } else S.alone.push(b);
+  } else if (kind === 'alone') {
+    if (part === 'move') b.at = gap(it.from + by);
+    else if (part === 'from') { const d = clamp(by, clip.from - b.src, b.len - 0.3); b.src += d; b.len -= d; picture.still(b.src + 0.02); }
+    else { b.len = clamp(b.len + by, 0.3, clip.to - b.src); picture.still(b.src + b.len - 0.05); }
+  } else {
+    let from = it.from, { to } = it;
+    if (part === 'move') { from = clamp(it.from + by, prev?.to ?? 0, Math.max(prev?.to ?? 0, (next?.from ?? m.total) - len)); to = from + len; }
+    else if (part === 'from') { from = clamp(it.from + by, Math.max(prev?.to ?? 0, it.from - (it.src - clip.from)), it.to - 0.3); b.src = it.src + from - it.from; picture.still(b.src + 0.02); }
+    else { to = clamp(it.to + by, it.from + 0.3, Math.min(next?.from ?? m.total, it.from + clip.to - it.src)); picture.still(it.src + to - it.from - 0.05); }
+    b.a = talkTime(from, m.talk, m.alones); b.b = talkTime(to, m.talk, m.alones, true);
+  }
+  placeBroll(); planText(); shown = ''; showText(); line.draw(); drawPick();
+}
+$('pickBest').onclick = () => { const { id } = pick; pick = null; editBroll(id); };
+$('pickLoud').onclick = () => change((s) => { const b = [...s.over, ...s.alone].find((x) => x.id === pick.id), all = ['off', 'soft', 'full']; b.sound = all[(all.indexOf(b.sound) + 1) % 3]; });
+$('pickSwap').onclick = () => { const { kind, id } = pick; moveBroll({ kind, id, part: 'move' }, 0, kind === 'over' ? 'alone' : 'over'); noteUndo(moving.before); moving = null; refresh(); };
 
 // ---------------------------------------------------------------- saving
 const b64 = (bytes) => new Promise((ok, no) => {
@@ -1216,7 +1703,7 @@ async function save() {
       }), { chunked: true, chunkSize: 4 << 20 });
     } else target = new BufferTarget();
     await exportVideo({
-      src: V, sound: await soundtrack(), hook, outro, masks: V.masks?.list, steady: steady(), mono: S.mono, keep, plan, zoomStyle: S.zoomStyle, focusY: S.focus / 100, short: S.size, shape: S.shape, fill: S.fill, move: S.move / 100, turn: S.turn, text, target, signal: stop.signal,
+      src: V, sound: await soundtrack(), hook, outro, masks: V.masks?.list, steady: steady(), mono: S.mono, keep: shots, plan, zoomStyle: S.zoomStyle, focusY: S.focus / 100, covered: top, short: S.size, shape: S.shape, fill: S.fill, move: S.move / 100, turn: S.turn, text, target, signal: stop.signal,
       onProgress: (p) => {
         const left = (performance.now() - started) / p * (1 - p) / 1000;
         $('busyMsg').textContent = `Saving your video… ${Math.round(p * 100)}%${p > 0.05 ? `, about ${left < 60 ? `${Math.ceil(left)} s` : `${Math.ceil(left / 60)} min`} left` : ''}`;
@@ -1244,18 +1731,21 @@ async function save() {
 // ---------------------------------------------------------------- controls
 // The order of work. Shape and Save are not steps; they open from their own buttons.
 const STEPS = [['noise', 'Audio'], ['steady', 'Stabilise'], ['pauses', 'Pauses'], ['repeats', 'Repeats'], ['subs', 'Subtitles'], ['punch', 'Punch words'], ['zoom', 'Zoom'], ['mono', 'Black and white'], ['hook', 'Hook'], ['outro', 'Outro'], ['music', 'Music']];
-const TITLES = { ...Object.fromEntries(STEPS), shape: 'Shape of the video', export: 'Save video' };
+/** A vlog has one step more, after the sentences are known. */
+const steps = () => (V?.clips ? STEPS.flatMap((s) => (s[0] === 'subs' ? [s, ['broll', 'B-roll']] : [s])) : STEPS);
+const TITLES = { ...Object.fromEntries(STEPS), broll: 'B-roll', shape: 'Shape of the video', export: 'Save video' };
 /** Opens a tool in place of the tool bar, or goes back to the bar when there is no name. */
 function openTab(name) {
+  if (name === 'clips') return openBoard();
   if (P.only) P.stop();
   songStop();
-  sel = null; own = greying = false; tool = name; unsteadied = false;
+  sel = null; own = greying = false; tool = name; unsteadied = false; chosenLines = null; placing = null;
   if (name) { pick = null; $('toast').hidden = true; }
   $('sheet').hidden = !name; document.body.classList.toggle('open', !!name);
   if (!name) { if (V && keep.length) { here(); draw(); } return; }
   seen.add(name);
   for (const s of document.querySelectorAll('#panels > section')) s.hidden = s.dataset.tab !== name;
-  const step = STEPS.findIndex(([n]) => n === name), next = step >= 0 && STEPS[step + 1];
+  const all = steps(), step = all.findIndex(([n]) => n === name), next = step >= 0 && all[step + 1];
   $('next').hidden = !next; if (next) $('next').textContent = `Next: ${next[1]}`;
   $('sheetTitle').textContent = TITLES[name]; $('panels').scrollTop = 0;
   if (name === 'subs') $('setup').open = !S.script.takes.length;
@@ -1263,7 +1753,6 @@ function openTab(name) {
   here();
   if (name === 'repeats' && repeats.length) { const i = repeats.findIndex((r) => !decided(r)); showRepeat(i < 0 ? 0 : i); } else draw();
 }
-const onChoice = (id, fn) => $(id).addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) fn(b.dataset.v); });
 /** One undo step per drag, however many small moves it has. */
 function onSlide(id, fn) {
   let fresh = true;
@@ -1271,21 +1760,20 @@ function onSlide(id, fn) {
   $(id).addEventListener('change', () => { fresh = true; });
 }
 // The start screen: all projects, and a new one. For a project Android hands over its video without asking for it.
-let opened = null, naming = null, dropping = null;                         // the project whose video is awaited; the one being renamed; the one to delete
 const ago = (t) => {
   const d = new Date(t), days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(t).setHours(0, 0, 0, 0)) / 864e5), at = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
   return days <= 0 ? `today, ${at}` : days === 1 ? `yesterday, ${at}` : d.toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' });
 };
 function drawHome() {
   const list = projects();
-  $('intro').hidden = list.length > 0; $('projects').hidden = !list.length; $('pick').textContent = list.length ? 'New project' : 'Choose a video';
+  $('intro').hidden = list.length > 0; $('projects').hidden = !list.length; $('newTitle').hidden = !list.length;
   $('projectList').replaceChildren(...list.map((p) => {
     const li = document.createElement('li'), button = (label, cls, fn) => { const b = document.createElement('button'); b.textContent = label; b.className = cls; b.onclick = fn; return b; };
     if (dropping === p.id) {
       const q = document.createElement('p'); q.textContent = `Delete the project “${p.name}”? Your edits are lost. The video itself stays on the phone.`;
       li.append(q, button('Keep it', '', () => { dropping = null; drawHome(); }), button('Delete', 'red', async () => {
         dropping = null;
-        if (V?.project === p.id) { V.ready = false; URL.revokeObjectURL(V.url); if (V.lightUrl) URL.revokeObjectURL(V.lightUrl); V = null; }
+        if (V?.project === p.id) { V.ready = false; letGo(); V = null; }
         await dropProject(p.id); drawHome();
       }));
       li.className = 'ask'; return li;
@@ -1303,7 +1791,7 @@ function drawHome() {
     }
     const open = document.createElement('button'), pic = document.createElement(p.picture ? 'img' : 'i'), text = document.createElement('span'), note = document.createElement('small');
     if (p.picture) { pic.src = p.picture; pic.alt = ''; }
-    text.textContent = p.name; note.textContent = [p.length ? minutes(p.length) : '', p.edited ? ago(p.edited) : ''].filter(Boolean).join(' · ');
+    text.textContent = p.name; note.textContent = [p.clips ? `Vlog, ${p.clips} clips` : '', p.length ? minutes(p.length) : '', p.edited ? ago(p.edited) : ''].filter(Boolean).join(' · ');
     text.append(note); open.append(pic, text); open.className = 'open'; open.onclick = () => openProject(p);
     li.append(open, button('Rename', 'quiet', () => { naming = p.id; dropping = null; drawHome(); }), button('Delete', 'quiet', () => { dropping = p.id; naming = null; drawHome(); }));
     return li;
@@ -1317,6 +1805,7 @@ function goHome() {
 function openProject(p) {
   if (V?.project === p.id) { $('start').hidden = true; $('editor').hidden = false; layoutFrame(); P.show(true); return; }
   opened = p; $('startMsg').textContent = ''; $('find').hidden = true;
+  if (p.clips) return openVlog(p);
   const how = phone?.again?.(p.id, p.of || keptWork(p.id)?.of || '');
   if (how === 'lost') window.onLost(); else if (how === 'copy') openCopy(p); else $('file').click();
 }
@@ -1347,7 +1836,7 @@ $('play').onclick = () => { if (P.playing || P.again) { P.stop(); P.show(true); 
 /** Undo and Redo: takes the last state from one list and puts the present one in the other. */
 async function goBack(from, to) {
   const last = from[from.length - 1], sens = S.likeness;
-  if (last.clean && !(await ensureClean(last.strength))) return;
+  if (last.clean && !(await ensureClean(last.strength, last))) return;
   if (!(await ensureSong(last.music))) return;
   from.pop(); to.push(structuredClone(S));
   S = last; if (!S.clean) P.original = false;
@@ -1364,6 +1853,7 @@ $('pickDone').onclick = () => choosePick(null);
 $('pickPlay').onclick = () => { const it = listOf(pick.kind).find((x) => x.id === pick.id); P.stop(); P.pos = Math.max(0, it.from - 0.3); P.start(Math.min(D.totalOf(keep), it.to + 0.3)); };
 $('pickUsual').onclick = () => change((s) => { s.times = { ...s.times }; delete s.times[pick.id]; });
 $('pickOff').onclick = () => {
+  if (brollOf(pick.id)) return dropBroll(pick.id);
   const it = text.punches.find((x) => x.id === pick.id), gone = it.keys;
   pick = null; change((s) => { s.chosen = s.chosen.filter((k) => !gone.includes(k)); });
 };
@@ -1477,7 +1967,7 @@ $('packGet').onclick = () => { const e = phone.packGet(packOf()); toast(e ? `The
 $('packOpen').onclick = () => { const e = phone.packOpen(packOf()); if (e) toast(`The file could not be chosen: ${e}`); };
 $('packRemove').onclick = () => phone.packRemove(packOf());
 $('forget').onclick = () => { const all = remembered('spellings') || {}; delete all[written()]; remember('spellings', all); draw(); };
-$('next').onclick = () => openTab(STEPS[STEPS.findIndex(([name]) => name === tool) + 1][0]);
+$('next').onclick = () => { const all = steps(); openTab(all[all.findIndex(([name]) => name === tool) + 1][0]); };
 // Correcting a line needs the room of the video too, like typing the script.
 const TYPED = 'input:not([type]), input[type=text]';
 $('panels').addEventListener('focusin', (e) => { if (e.target.matches(TYPED)) { clearTimeout(typing); document.body.classList.add('typing'); } });
@@ -1548,6 +2038,8 @@ window.onBack = () => {
   if (P.playing) { P.stop(); return true; }
   if (solo) { songStop(); return true; }
   if (document.body.classList.contains('full')) { document.body.classList.remove('full'); return true; }
+  if (!$('clips').hidden) { $('clipsBack').click(); return true; }
+  if (placing) { $('brCancel').click(); return true; }
   if (own) { $('selCancel').click(); return true; }
   if (greying) { $('monoCancel').click(); return true; }
   if (pick) { choosePick(null); return true; }
@@ -1557,6 +2049,6 @@ window.onBack = () => {
   return false;
 };
 if (!window.VideoEncoder || !window.AudioDecoder || !HTMLScriptElement.supports?.('importmap')) {
-  $('pick').disabled = true;
+  $('pick').disabled = $('pickVlog').disabled = true;
   $('startMsg').textContent = 'This phone needs a newer Android System WebView. Update it in the Play Store, then open this app again.';
 }

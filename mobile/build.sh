@@ -29,6 +29,7 @@ for f in figtree-latin-400 figtree-latin-500 figtree-latin-600 figtree-latin-700
   cp node_modules/@fontsource/${f%%-*}/files/$f-normal.woff2 web/vendor/$f.woff2
 done
 node tests/dsp.test.mjs
+node tests/vlog.test.mjs
 cp -r web/. build/assets/web/
 # The speech engine and what it needs from other libraries
 unzip -qo libs/sherpa-onnx.aar classes.jar 'jni/arm64-v8a/*' -d build/aar

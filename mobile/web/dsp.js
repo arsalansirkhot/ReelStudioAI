@@ -114,11 +114,18 @@ export function addPart(parts, part, keep, gap = 0.35) {
   return out;
 }
 
-/** Position in the edited video for a moment of the original; a removed moment gives the next kept one. */
+/**
+ * Position in the edited video for a moment of the original. A removed moment gives where it was cut: next to the kept
+ * part that is nearest in the original. In a vlog the parts need not be in the original's order.
+ */
 export function srcToOut(t, keep) {
-  let o = 0;
-  for (const [a, b] of keep) { if (t < a) return o; if (t < b) return o + t - a; o += b - a; }
-  return o;
+  let o = 0, near = Infinity, at = 0;
+  for (const [a, b] of keep) {
+    if (t >= a && t < b) return o + t - a;
+    if (t < a ? a - t < near : t - b < near) { near = t < a ? a - t : t - b; at = t < a ? o : o + b - a; }
+    o += b - a;
+  }
+  return at;
 }
 
 /** The edited sound, with 4 ms fades at each join so cuts do not click. */
@@ -375,7 +382,7 @@ export function finishVoice(x, target = -14) {
 }
 
 /** DeepFilterNet3 over the whole recording, the same noise cleaner as the desktop app. */
-function engineOutput(x, engine, onProgress) {
+export function engineOutput(x, engine, onProgress) {
   const N = engine.frameLength, delay = 3 * N;                             // the engine answers three frames late
   const out = new Float32Array(x.length), buf = new Float32Array(N);
   for (let i = 0, f = 0; i < x.length + delay; i += N, f++) {
