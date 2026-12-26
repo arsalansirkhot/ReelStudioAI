@@ -23,6 +23,7 @@
   #hint { display: block; padding: 20px 24px; color: var(--soft); } .open #hint, #pickBar:not([hidden]) ~ #hint { display: none; }
   #sheetTop { padding: 12px 12px 4px 24px; } #sheetTitle { font-size: 20px; } #sheetDone { display: none; } #next { padding: 0 12px; }
   #panels { padding: 4px 24px 24px; } .tall #panels > section { max-width: 760px; }
+  #brPut { position: sticky; bottom: -16px; box-shadow: 0 0 0 8px var(--panel); }
   #stage { grid-area: 2 / 3 / 3 / 4; margin: 16px 24px 4px; }
   #clock { display: grid; grid-area: 3 / 3; padding: 6px 16px; }
   #steps, #time { grid-area: auto; padding: 0; } #time { justify-content: flex-end; }
