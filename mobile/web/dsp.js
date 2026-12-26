@@ -47,6 +47,22 @@ export function computeKeep(db, duration, { minSilence, pad, offsetDb = -22, min
   return joinRanges(merged.map(([a, b]) => [Math.max(0, a - pad), Math.min(duration, b + pad)]));
 }
 
+/**
+ * The talking part at a moment, from one short pause to the next, or null where nobody talks. In a long part without a
+ * pause, quieter and quieter moments count as one, until it is short enough to be a sentence.
+ */
+export function talkAt(db, duration, t, offsetDb = -22, longest = 8) {
+  let found = null;
+  for (let more = 0; more <= 14; more += 2) {
+    const parts = computeKeep(db, duration, { minSilence: more ? 0.12 : 0.3, pad: 0.05, offsetDb: offsetDb + more });
+    const part = parts.find(([a, b]) => t >= a - 0.12 && t <= b + 0.12);
+    if (!part) break;
+    found = part;
+    if (part[1] - part[0] <= longest) break;
+  }
+  return found;
+}
+
 export function joinRanges(ranges) {
   const out = [];
   for (const [a, b] of ranges.filter((r) => r[1] > r[0]).sort((x, y) => x[0] - y[0])) {

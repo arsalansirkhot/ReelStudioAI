@@ -287,6 +287,7 @@ const here = () => { if (P.ended && !WHOLE.includes(tool)) line.at = P.pos; else
 const line = new Timeline($('line'), () => ({ lane: WHOLE.includes(tool) ? whole : keep, keep, plan, peaks: V && (sound()?.peaks || V.peaks), text, sel, pick, thumbs: V.thumbs, turn: S.turn, tail: outro && !WHOLE.includes(tool) ? outro.seconds : 0, hook: WHOLE.includes(tool) ? 0 : hookLength(hook), mono: S.mono, song: S.music.id && !WHOLE.includes(tool) ? S.music.name : '' }), {
   touch() { if (P.playing) { P.stop(); P.show(true); } },
   song() { openTab('music'); },
+  tap: (src) => tool === 'repeats' && selectTalk(src),
   slide(src, at) {
     if (outro && !WHOLE.includes(tool) && at >= D.totalOf(keep)) { P.pos = Math.min(at, full() - 0.02); return P.show(true); }
     P.pos = Math.min(D.srcToOut(src, keep), Math.max(0, D.totalOf(keep) - 0.02)); P.show(true, src);
@@ -649,9 +650,24 @@ function startSelection(from, to) {
   $('stretch').value = line.stretched * 100;
   drawSelection();
 }
+/** Puts the two handles around the talking part at this moment. Returns false when there is nothing to select. */
+function selectTalk(src) {
+  if (sel && src > sel[0] && src < sel[1]) return false;                   // already selected: only go there
+  const i = repeats.findIndex((r) => src >= r.from && src <= r.to);
+  if (i >= 0) { showRepeat(i); return true; }                              // a suggested cut, or one to put back
+  if (S.manual.some(([a, b]) => src >= a && src <= b)) return false;       // cut already
+  const part = D.talkAt(sound()?.db || V.db, V.duration, src, S.offsetDb);
+  if (!part) return false;
+  // Not into what is cut already on either side
+  const gone = [...S.manual, ...activeRepeats().map((r) => [r.from, r.to])];
+  const from = Math.max(part[0], ...gone.filter(([, b]) => b <= src).map(([, b]) => b)), to = Math.min(part[1], ...gone.filter(([a]) => a >= src).map(([a]) => a));
+  if (to - from < 0.1) return false;
+  own = true; startSelection(from, to); draw();
+  return true;
+}
 function drawSelection() {
   $('select').hidden = own; $('selecting').hidden = !own;
-  if (own && sel) $('selNote').textContent = `${(sel[1] - sel[0]).toFixed(2)} s selected. Drag the two red handles on the timeline to set where the part starts and ends.`;
+  if (own && sel) $('selNote').textContent = `${(sel[1] - sel[0]).toFixed(2)} s selected. Drag the two red handles to adjust it, or tap another talking part.`;
 }
 /** What was decided about a suggested repeat: cut, own (cut with moved edges), kept, or nothing yet. */
 const decided = (r) => (S.accepted.some((k) => same(k, r.from)) ? 'cut' : S.manual.some(([a, b]) => r.to > a + 0.05 && r.from < b - 0.05) ? 'own' : S.kept.some((k) => same(k, r.from)) ? 'kept' : '');
@@ -680,9 +696,10 @@ function drawRepeats() {
     $('repPrev').disabled = turnOf < 1; $('repNext').disabled = turnOf >= n - 1;
   }
   $('repeatNote').hidden = own;
-  $('repeatNote').textContent = V.repeatsBusy ? 'Looking for repeats…' : !n ? 'No repeats found. Try to find more below, or cut a part yourself.'
+  $('repeatNote').textContent = V.repeatsBusy ? 'Looking for repeats…' : !n ? 'No repeats found. Try to find more below.'
     : !left ? 'You have checked all repeats.' : state === 'cut' || state === 'own' ? 'This take is cut. The later one stays.'
     : 'The earlier take is in the red box and the later one stays. Drag the red handles to adjust.';
+  if (!V.repeatsBusy) $('repeatNote').textContent += ' Tap any talking part on the timeline to select it.';
   $('cutAll').hidden = left < 2 || own;
   const badge = $('tools').querySelector('[data-tab=repeats]');
   if (left) badge.dataset.count = left; else delete badge.dataset.count;
@@ -1365,6 +1382,8 @@ $('cutAll').onclick = () => { P.stop(); sel = null; change((s) => { s.accepted =
 $('stretch').oninput = () => { line.stretched = $('stretch').value / 100; };
 $('select').onclick = () => {
   const at = Math.min(line.srcAt(line.w / 2), V.duration - 0.5);
+  sel = null;
+  if (!repeats.some((r) => at >= r.from && at <= r.to) && selectTalk(at)) return;
   own = true; startSelection(at, at + 2); draw();
 };
 const hearWithout = () => hear(sel[0] - 1.5, sel[0], sel[1], sel[1] + 1.5);

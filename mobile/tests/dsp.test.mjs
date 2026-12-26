@@ -75,6 +75,13 @@ console.log('text ok');
   for (let i = R / 2; i < R * 1.5; i++) worst = Math.max(worst, Math.abs(y[i] - ref[i]));
   assert.ok(worst < 1e-3, `cleaning changed the sound by ${worst}`);
 }
+{ // tap to select: talking at 1 to 3 s and 3.4 to 5 s, then 12 s that only dips a little at 12 s
+  const db = new Float32Array(50 * 20).fill(-70), talk = (a, b) => db.fill(-20, a * 50, b * 50);
+  talk(1, 3); talk(3.4, 5); talk(6, 18); db.fill(-36, 12 * 50, 12 * 50 + 10);
+  const at = (t) => D.talkAt(db, 20, t)?.map((x) => +x.toFixed(2));
+  assert.deepEqual(at(2), [0.95, 3.05]); assert.deepEqual(at(4), [3.35, 5.05]); assert.equal(at(5.6), undefined); assert.equal(D.talkAt(db, 20, 19), null);
+  assert.deepEqual(at(8), [5.95, 12.05]); assert.deepEqual(at(14), [12.15, 18.05]);
+}
 console.log('cleaning ok');
 
 {

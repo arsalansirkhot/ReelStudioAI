@@ -238,7 +238,7 @@ export class Timeline {
     if (q?.kind === 'text') { if (q.moved) this.on.textDone(); } else if (q?.kind === 'slide' && e.type === 'pointerup') {
       if (!q.moved) {
         const song = this.rows().music;
-        if (q.hit) this.on.pick({ kind: q.hit.kind, id: q.hit.id }); else if (song && q.y >= song[0]) this.on.song(); else { this.on.pick(null); this.slide(this.at + (q.x - this.w / 2) / this.pps); }
+        if (q.hit) this.on.pick({ kind: q.hit.kind, id: q.hit.id }); else if (song && q.y >= song[0]) this.on.song(); else if (this.on.tap(this.srcAt(q.x))) this.on.pick(null); else { this.on.pick(null); this.slide(this.at + (q.x - this.w / 2) / this.pps); }
         return;
       }
       const [t0, x0] = q.last[0], [t1, x1] = q.last[q.last.length - 1];
