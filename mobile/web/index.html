@@ -63,7 +63,7 @@
   </nav>
   <div id="pickBar" hidden>
     <div>
-      <button id="pickPlay"><svg class="i" aria-hidden="true"><use href="#i-ear"/></svg>Hear it</button><button id="pickEdit"><svg class="i" aria-hidden="true"><use href="#i-edit"/></svg>Edit words</button><button id="pickOff"><svg class="i" aria-hidden="true"><use href="#i-trash"/></svg>Remove</button><button id="pickUsual"><svg class="i" aria-hidden="true"><use href="#i-clock"/></svg>Usual time</button><button id="pickBest" hidden><svg class="i" aria-hidden="true"><use href="#i-edit"/></svg>Best part</button><button id="pickLoud" hidden><svg class="i" aria-hidden="true"><use href="#i-music"/></svg>Sound</button><button id="pickSwap" hidden><svg class="i" aria-hidden="true"><use href="#i-swap"/></svg>Alone</button><button id="pickDone"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg>Done</button>
+      <button id="pickPlay"><svg class="i" aria-hidden="true"><use href="#i-ear"/></svg>Hear it</button><button id="pickEdit"><svg class="i" aria-hidden="true"><use href="#i-edit"/></svg>Edit words</button><button id="pickOff"><svg class="i" aria-hidden="true"><use href="#i-trash"/></svg>Remove</button><button id="pickUsual"><svg class="i" aria-hidden="true"><use href="#i-clock"/></svg>Usual time</button><button id="pickBest" hidden><svg class="i" aria-hidden="true"><use href="#i-edit"/></svg>Choose part</button><button id="pickLoud" hidden><svg class="i" aria-hidden="true"><use href="#i-music"/></svg>Sound</button><button id="pickSwap" hidden><svg class="i" aria-hidden="true"><use href="#i-swap"/></svg>Alone</button><button id="pickDone"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg>Done</button>
     </div>
   </div>
   <div id="sheet" hidden>
@@ -193,11 +193,13 @@
       <div id="brEdit" hidden>
         <p class="note" id="brWhat"></p>
         <div id="brClips" role="radiogroup" aria-label="Clip"></div>
-        <h2>Best part of the clip <small id="brLen"></small></h2>
-        <canvas id="brStrip" aria-label="Slide the frame to the part that should show"></canvas>
+        <h2>Choose the part to show <small id="brLen"></small></h2>
+        <p class="note">Drag the frame to another part of the clip. Drag its two ends to make it longer or shorter.</p>
+        <canvas id="brStrip" aria-label="The part of the clip that shows"></canvas>
+        <input type="range" id="brPlace" min="0" max="1" step="any" aria-label="Move through the whole clip">
         <h2>Sound of this clip</h2>
         <div class="choices" id="brSound" role="radiogroup" aria-label="Sound of this clip"><button data-v="off">Off</button><button data-v="soft">Soft</button><button data-v="full">Full</button></div>
-        <div class="pair"><button id="brCancel">Cancel</button><button id="brHear">Play the clip</button></div>
+        <div class="pair"><button id="brCancel">Cancel</button><button id="brHear">Play this part</button></div>
         <button id="brPut" class="main"></button>
         <button id="brDrop" class="quiet">Remove this B-roll</button>
       </div>

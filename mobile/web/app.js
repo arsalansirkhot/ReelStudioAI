@@ -155,11 +155,12 @@ function planEnds() {
 /** Puts B-roll where it belongs. */
 function placeBroll() {
   if (!V.clips) { keep = shots = talk; return; }
-  const loud = (list, id) => LOUD[list.find((b) => b.id === id).sound];
+  const talks = talkers(), who = (t) => talks.includes(clipAt(V.clips, t)), loud = (list, id) => LOUD[list.find((b) => b.id === id).sound];
   const { keep: all, solo: own } = insertAlone(talk, S.alone, V.clips, talkers(), V.fps);
   keep = all; alones = own.map((s) => ({ ...s, gain: loud(S.alone, s.id) }));
   top = placeOver(S.over, keep, alones, V.clips, V.fps).map((s) => ({ ...s, gain: loud(S.over, s.id) }));
   shots = shotsOf(keep, top);
+  for (const p of shots) p.free = !!p.id || !who(p[0]);
   stops = [...alones.map((s) => s.from), ...runsOf(keep, alones, V.clips).slice(1).map((r) => r.from)].sort((a, b) => a - b);
 }
 
@@ -686,7 +687,8 @@ const choose = (id, v) => { for (const b of $(id).children) { b.setAttribute('ro
 function hear(...t) {                                                      // from, to, and a second from, to
   P.stop();
   P.back = D.srcToOut(t[0], keep);
-  P.only = D.joinRanges([[t[0], t[1]], [t[2] ?? 0, t[3] ?? 0]].map(([a, b]) => { const [lo, hi] = bounds(a, b); return [Math.max(lo, a), Math.min(hi, b)]; })); P.buf = null; P.pos = 0;
+  P.only = D.joinRanges([[t[0], t[1]], [t[2] ?? 0, t[3] ?? 0]].map(([a, b]) => { const [lo, hi] = bounds(a, b); return [Math.max(lo, a), Math.min(hi, b)]; }));
+  if (V.clips) for (const p of P.only) p.free = !talkers().includes(clipAt(V.clips, p[0])); P.buf = null; P.pos = 0;
   P.start();
 }
 
@@ -1414,7 +1416,7 @@ async function makeVlog(list, card, work) {
       Object.assign(c, { light, lightOf: of });
     }
     busy('Putting your clips together…');
-    const url = URL.createObjectURL(await joinCopies(clips)), duration = Math.max(...clips.map((c) => c.to)), raw = new Float32Array(Math.ceil(duration * D.RATE) + 1);
+    const joined = await joinCopies(clips), url = URL.createObjectURL(joined), duration = Math.max(...clips.map((c) => c.to)), raw = new Float32Array(Math.ceil(duration * D.RATE) + 1);
     for (const c of clips) { const a = Math.round(c.from * D.RATE), pcm = c.pcm || old.raw.subarray(a, Math.round(c.to * D.RATE)); raw.set(pcm.subarray(0, raw.length - a), a); }
     const { db, peaks, lufs } = await run('analyse', { pcm: raw });
     let peak = 0;
@@ -1422,7 +1424,7 @@ async function makeVlog(list, card, work) {
     P.stop();
     if (old) URL.revokeObjectURL(old.url); else { keepNow(); letGo(); }
     for (const c of clips) c.pcm = null;                                   // it is in raw now
-    V = { clips, width, height, fps, duration, of: clips.map(signature).join('/'), name: card.name, project: card.id, card: { ...card }, raw, db, peaks, lufs, peak, cleaned: {}, repeats: [], thumbs: [], url, lay: Promise.resolve(0) };
+    V = { clips, width, height, fps, duration, of: clips.map(signature).join('/'), name: card.name, project: card.id, card: { ...card }, raw, db, peaks, lufs, peak, cleaned: {}, repeats: [], thumbs: [], url, joined, lay: Promise.resolve(0) };
     phone?.ownClips?.(card.id, JSON.stringify(clips.map((c) => ({ clip: c.id, of: signature(c) }))));
     board = null;
     await begin(work);
@@ -1566,7 +1568,6 @@ function editBroll(id) {
 }
 function drawPlacing() {
   const b = placing, now = clipAt(V.clips, b.src), over = b.kind === 'over';
-  $('brWhat').textContent = over ? 'This clip covers you while you go on talking.' : 'Your talking stops here, the clip plays, then your talking goes on.';
   $('brClips').replaceChildren(...V.clips.filter((c) => S.clips.some((o) => o.id === c.id && !o.talk)).map((c) => {
     const t = document.createElement('button'), pic = document.createElement('canvas'), label = document.createElement('span');
     pic.width = c.picture.width; pic.height = c.picture.height; pic.getContext('2d').drawImage(c.picture, 0, 0);
@@ -1574,46 +1575,59 @@ function drawPlacing() {
     t.append(pic, label); t.onclick = () => { takeClip(c); drawBroll(); P.stop(); picture.still(placing.src + 0.02); };
     return t;
   }));
-  $('brLen').textContent = `${b.len.toFixed(1)} of ${now.duration.toFixed(1)} s${over ? '' : ', drag the ends'}`;
   choose('brSound', b.sound);
-  $('brHear').disabled = false; $('brDrop').hidden = !b.id; $('brPut').textContent = b.id ? 'Use this part' : over ? 'Put it on top' : 'Play it here';
-  if (over && b.len < b.most - 0.1) $('brWhat').textContent = `This clip is ${(b.most - b.len).toFixed(1)} s shorter than your sentences, so you show again after it.`;
+  $('brDrop').hidden = !b.id; $('brPut').textContent = b.id ? 'Use this part' : over ? 'Put it on top' : 'Play it here';
   drawStrip();
 }
-function drawStrip() {
-  const c = $('brStrip'), k = devicePixelRatio || 1, w = c.clientWidth, h = c.clientHeight, b = placing;
-  if (!w || !b) return;
+/** How long the part may be at most: on top not longer than you go on talking. */
+const longest = () => Math.min(clipAt(V.clips, placing.src).duration, placing.kind === 'over' ? Math.max(placing.most, D.totalOf(talk) - D.srcToOut(placing.a, talk)) : Infinity);
+/** What the strip shows of the clip: all of a short one, and of a long one the part around the frame, so that the frame is never too small to hold. */
+function stripView(old) {
+  const { src, len } = placing, clip = clipAt(V.clips, src), span = old?.span ?? Math.min(clip.duration, Math.max(4, len * 2.5));
+  let from = old ? old.from : src + len / 2 - span / 2;
+  from = Math.min(Math.max(from, src + len - span), src);                  // the frame never leaves the strip
+  return { from: Math.max(clip.from, Math.min(clip.to - span, from)), span };
+}
+const ENDS = 18;                                                           // the ends of the frame stand outside the part, so they never cover it
+function drawStrip(view = stripView()) {
+  const c = $('brStrip'), k = devicePixelRatio || 1, w = c.clientWidth, h = c.clientHeight, b = placing, clip = clipAt(V.clips, b.src), over = b.kind === 'over', off = b.len - b.most;
+  $('brLen').textContent = `${b.len.toFixed(1)} of ${clip.duration.toFixed(1)} s`;
+  $('brPlace').disabled = clip.duration - b.len < 0.05; $('brPlace').value = clip.duration - b.len < 0.05 ? 0 : (b.src - clip.from) / (clip.duration - b.len);
+  $('brWhat').textContent = !over ? 'Your talking stops here, the clip plays, then your talking goes on.' : off < -0.1 ? `This part is ${(-off).toFixed(1)} s shorter than your sentences, so you show again after it.` : off > 0.1 ? `This part goes on ${off.toFixed(1)} s after your sentences.` : 'This clip covers you while you go on talking.';
+  if (!w) return;
   c.width = Math.round(w * k); c.height = Math.round(h * k);
-  const g = c.getContext('2d'), clip = clipAt(V.clips, b.src), cell = h * 0.7, x = (t) => (t - clip.from) / clip.duration * w;
-  g.scale(k, k); g.beginPath(); g.roundRect(0, 0, w, h, 10); g.clip(); g.fillStyle = '#26262a'; g.fillRect(0, 0, w, h);
+  const g = c.getContext('2d'), cell = h * 0.7, wide = w - 2 * ENDS, x = (t) => ENDS + (t - view.from) / view.span * wide;
+  g.scale(k, k); g.save(); g.beginPath(); g.roundRect(ENDS, 4, wide, h - 8, 6); g.clip(); g.fillStyle = '#26262a'; g.fillRect(0, 0, w, h);
   const mine = V.thumbs.filter((t) => clipAt(V.clips, t.t) === clip);
-  for (let i = 0; i * cell < w; i++) line.picture(g, { thumbs: mine.length ? mine : [{ t: 0, c: clip.picture }], turn: S.turn }, clip.from + (i + 0.5) * cell / w * clip.duration, i * cell, 0, cell, h, cell + 0.75);
-  const a = x(b.src), e = Math.max(a + 6, x(b.src + b.len)), grip = b.kind === 'alone' ? 12 : 3;
-  g.fillStyle = 'rgb(11 11 12 / .7)'; g.fillRect(0, 0, a, h); g.fillRect(e, 0, w - e, h);
-  g.fillStyle = b.kind === 'alone' ? '#5cc4a8' : '#7db8ff'; g.beginPath(); g.roundRect(a, 0, e - a, h, 8); g.roundRect(Math.min(a + grip, e - 3), 3, Math.max(0, e - a - 2 * grip), h - 6, 3); g.fill('evenodd');
+  for (let i = 0; i * cell < wide; i++) line.picture(g, { thumbs: mine.length ? mine : [{ t: 0, c: clip.picture }], turn: S.turn }, view.from + (i + 0.5) * cell / wide * view.span, ENDS + i * cell, 4, cell, h - 8, cell + 0.75);
+  const a = x(b.src), e = x(b.src + b.len);
+  g.fillStyle = 'rgb(11 11 12 / .7)'; g.fillRect(0, 0, a, h); g.fillRect(e, 0, w - e, h); g.restore();
+  g.fillStyle = '#fff'; g.beginPath(); g.roundRect(a - ENDS, 0, e - a + 2 * ENDS, h, 9); g.rect(a, 4, e - a, h - 8); g.fill('evenodd');
+  g.fillStyle = '#55555c'; for (const m of [a - ENDS / 2, e + ENDS / 2]) { g.beginPath(); g.roundRect(m - 1.5, h / 2 - 10, 3, 20, 1.5); g.fill(); }
 }
 {
   const c = $('brStrip');
   let hold = null;
   c.onpointerdown = (e) => {
-    const r = c.getBoundingClientRect(), clip = clipAt(V.clips, placing.src), at = (e.clientX - r.left) / r.width * clip.duration + clip.from, near = 20 / r.width * clip.duration, { src, len, kind } = placing;
+    const r = c.getBoundingClientRect(), view = stripView(), { src, len } = placing, clip = clipAt(V.clips, src), per = view.span / (r.width - 2 * ENDS), at = e.clientX - r.left, a = ENDS + (src - view.from) / per, z = a + len / per;
     c.setPointerCapture(e.pointerId); P.stop();
-    const part = kind === 'alone' && Math.abs(at - src) < near ? 'from' : kind === 'alone' && Math.abs(at - src - len) < near ? 'to' : 'move';
-    if (part === 'move' && (at < src || at > src + len)) placing.src = Math.min(clip.to - len, Math.max(clip.from, at - len / 2));
-    hold = { x: e.clientX, src: placing.src, len, part, clip, per: clip.duration / r.width };
+    const part = at < a + 6 && at > a - ENDS - 14 ? 'from' : at > z - 6 && at < z + ENDS + 14 ? 'to' : 'move';
+    if (part === 'move' && (at < a || at > z)) placing.src = Math.min(clip.to - len, Math.max(clip.from, view.from + (at - ENDS) * per - len / 2));
+    hold = { x: e.clientX, src: placing.src, len, part, clip, per, view };
     c.onpointermove(e);
   };
   c.onpointermove = (e) => {
     if (!hold || !placing) return;
-    const by = (e.clientX - hold.x) * hold.per, { src, len, part, clip } = hold;
+    const by = (e.clientX - hold.x) * hold.per, { src, len, part, clip } = hold, most = longest();
     if (part === 'move') placing.src = Math.min(clip.to - len, Math.max(clip.from, src + by));
-    else if (part === 'from') { const d = Math.max(clip.from - src, Math.min(len - 0.5, by)); placing.src = src + d; placing.len = len - d; }
-    else placing.len = Math.max(0.5, Math.min(clip.to - src, len + by));
-    $('brLen').textContent = `${placing.len.toFixed(1)} of ${clip.duration.toFixed(1)} s${placing.kind === 'over' ? '' : ', drag the ends'}`;
-    drawStrip(); picture.still(part === 'to' ? placing.src + placing.len - 0.05 : placing.src + 0.02);
+    else if (part === 'from') { const d = Math.max(clip.from - src, len - most, Math.min(len - 0.5, by)); placing.src = src + d; placing.len = len - d; }
+    else placing.len = Math.max(Math.min(0.5, len), Math.min(clip.to - src, most, len + by));
+    if (placing.len > hold.view.span) hold.view.span = placing.len;
+    hold.view = stripView(hold.view); drawStrip(hold.view); picture.still(part === 'to' ? placing.src + placing.len - 0.05 : placing.src + 0.02);
   };
-  c.onpointerup = c.onpointercancel = () => { hold = null; };
+  c.onpointerup = c.onpointercancel = () => { if (hold) { hold = null; if (placing) drawStrip(); } };
   new ResizeObserver(() => { if (placing) drawStrip(); }).observe(c);
+  $('brPlace').oninput = (e) => { const clip = clipAt(V.clips, placing.src); P.stop(); placing.src = clip.from + Number(e.target.value) * (clip.duration - placing.len); drawStrip(); picture.still(placing.src + 0.02); };
 }
 onChoice('brSound', (v) => { placing.sound = v; drawPlacing(); });
 $('brHear').onclick = () => hear(placing.src, placing.src + placing.len);
@@ -1631,7 +1645,9 @@ function makeRoom(s, id, a, b) {
   });
 }
 $('brPut').onclick = () => {
-  const { kind, id = newBroll(), a, b, at, src, len, sound } = placing;
+  const { kind, id = newBroll(), a, at, src, len, most, sound } = placing;
+  // As long as the part that was chosen, on top of the talking from the first sentence on
+  const b = kind === 'over' && Math.abs(len - most) > 0.1 ? D.outToSrc(Math.min(D.totalOf(talk), D.srcToOut(a, talk) + len) - 1e-3, talk) + 1e-3 : placing.b;
   P.stop(); placing = null; chosenLines = null;
   change((s) => {
     const name = kind === 'over' ? 'over' : 'alone', it = kind === 'over' ? { id, src, a, b, sound } : { id, src, len, at, sound }, k = s[name].findIndex((x) => x.id === id);

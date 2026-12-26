@@ -100,6 +100,10 @@ async function* allFrames(src) {
 
 /** Small pictures for the timeline, one at a time. Where it can, it reads only full frames, which is quick on any phone. */
 export async function thumbnails(src, onPicture, ready) {
+  if (src.joined) {                                                        // a vlog's come from its small copy: that is quick, and leaves the phone's video hardware to the player
+    const input = new MB.Input({ source: new MB.BlobSource(src.joined), formats: MB.ALL_FORMATS });
+    try { const video = await input.getPrimaryVideoTrack(); return await thumbnails({ video, duration: src.duration, lay: Promise.resolve(0), width: await video.getDisplayWidth(), height: await video.getDisplayHeight() }, onPicture, ready); } finally { input.dispose(); }
+  }
   const step = Math.max(0.7, src.duration / 150), times = [];
   for (const c of src.clips || [src]) {
     const packets = new MB.EncodedPacketSink(c.video), from = src.clips ? c.from : 0;

@@ -3,10 +3,11 @@
 // the next part and the two swap at each cut. A copy is never told to jump again while it is still jumping: that
 // is what froze the picture while the sound went on. The waiting copy starts to play a moment before the cut, unseen,
 // because a player needs time to get going; otherwise the picture would hang for a moment after every cut.
-const LEAD = 0.3, START = 0.07;                                            // seconds: how early it begins, and how long starting takes
+const LEAD = 0.4;                                                            // seconds: how early it waits
 export class Picture {
   /** videos: two <video> elements on top of each other. */
   constructor(videos, onFrame) {
+    this.lag = 0.07;                                                       // seconds that starting takes on this phone; learnt at every cut
     this.front = videos[0]; this.back = videos[1]; this.wanted = null; this.playing = false;
     for (const v of videos) {
       v.addEventListener('seeked', () => {
@@ -54,7 +55,7 @@ export class Picture {
     if (i !== this.part) {
       if (!f.seeking && near(f)) this.part = i;
       else if (!this.single && b.cue === i && !b.seeking && near(b)) {
-        this.front = b; this.back = f; this.part = i;
+        this.front = b; this.back = f; this.part = i; this.check = performance.now() + 60;
         b.style.zIndex = 1; f.style.zIndex = 0;
         f.pause(); f.playbackRate = 1;
       } else {
@@ -68,18 +69,23 @@ export class Picture {
     if (v.seeking) return true;
     if (v.paused) v.play().catch(() => {});
     if (Math.abs(late) > 2) { this.part = -1; return true; }
-    this.pace(v, late);
+    if (this.check && performance.now() > this.check) { this.check = 0; if (Math.abs(late) < 0.4) this.lag = Math.min(0.3, Math.max(0.02, this.lag + late * 0.6)); }
+    this.pace(v, late, parts[i].free);
     const next = parts[i + 1], w = this.back;
     if (!this.single && next && !w.seeking) {
       const from = Math.max(0, next[0] - LEAD);
       if (w.cue !== i + 1) this.cue(i + 1, from);
-      else if (w.paused && w.readyState >= 3 && parts[i][1] - want <= next[0] - w.currentTime + START && w.currentTime < next[0]) { w.playbackRate = 1; w.play().catch(() => {}); }
+      else if (w.paused && w.readyState >= 3 && parts[i][1] - want <= next[0] - w.currentTime + this.lag && w.currentTime < next[0]) { w.playbackRate = 1; w.play().catch(() => {}); }
     }
     return false;
   }
 
-  /** Small differences are caught up by playing a little faster or slower, never by jumping. */
-  pace(v, late) {
+  /**
+   * Small differences are caught up by playing a little faster or slower, never by jumping. free: B-roll has no lips that
+   * must fit the sound, so it plays at its own speed, which looks better.
+   */
+  pace(v, late, free) {
+    if (free && Math.abs(late) < 0.35) { if (v.playbackRate !== 1) v.playbackRate = 1; return; }
     const rate = late > 0.35 ? 2 : late > 0.06 ? 1.12 : late < -0.35 ? 0.5 : late < -0.06 ? 0.88 : Math.abs(late) < 0.02 ? 1 : v.playbackRate;
     if (v.playbackRate !== rate) v.playbackRate = rate;
   }
