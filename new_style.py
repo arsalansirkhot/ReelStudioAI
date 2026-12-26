@@ -21,7 +21,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 LAYOUT = HERE / "new_style"
-FILES = HERE / "new_style_data"  # the editor, the work and the choice; never in the repository
+FILES = HERE / "new_style_data"  # the editor and the work; never in the repository
 EDITOR = FILES / "editor"
 PORT = 47812
 REPO = "https://raw.githubusercontent.com/arsalansirkhot/ReelStudioAI/"
@@ -97,44 +97,33 @@ def start(old_port):
     raise OSError("the editor did not start. The black window says why")
 
 
-def remembered():
-    try:
-        return (FILES / "choice.txt").read_text()
-    except OSError:
-        return OLD
-
-
-def remember(style):
-    FILES.mkdir(exist_ok=True)
-    (FILES / "choice.txt").write_text(style)
-
-
 def switch(st):
-    """Old or new. The last choice is taken again the next time the app is opened."""
+    """The app opens in the new style. The old one stays open for as long as its page has ?style=old in the address."""
     host, _, port = (st.context.headers.get("Host") or "").partition(":")
     if host not in ("localhost", "127.0.0.1"):
         return  # opened from another device, where the new style cannot be reached
     state = st.session_state
-    if st.query_params.get("style") == "old":  # coming back from the new style
-        del st.query_params["style"]
-        remember(OLD)
-        state["editing_style"] = OLD
-    state.setdefault("editing_style", remembered())
+    problem = state.pop("new_style_problem", None)
+    if problem:
+        state["editing_style"], st.query_params["style"] = OLD, "old"
+    state.setdefault("editing_style", OLD if st.query_params.get("style") == "old" else NEW)
 
     def chosen():
         state["editing_style"] = state["editing_style"] or OLD  # pressing the chosen one again would clear it
-        remember(state["editing_style"])
+        if state["editing_style"] == OLD:
+            st.query_params["style"] = "old"
 
     st.segmented_control("Editing style", [OLD, NEW], key="editing_style", on_change=chosen, label_visibility="collapsed")
+    if problem:
+        st.error(f"The new style could not be opened: {problem}. You can go on in the old style below, or choose New style to try again.")
     if state["editing_style"] != NEW:
         return
     try:
         with st.spinner("Opening the new style. The first time it downloads the editor, 43 MB..."):
             start(port or 80)
     except Exception as e:
-        remember(OLD)
-        st.error(f"The new style could not be opened: {e}. You can go on in the old style below.")
-        return
+        state["new_style_problem"] = str(e)
+        st.rerun()
     address = f"http://localhost:{PORT}/?old={port or 80}"
     st.markdown(f'<meta http-equiv="refresh" content="0; url={address}">'
                 f'<a href="{address}" target="_self">Open the new style</a>', unsafe_allow_html=True)
