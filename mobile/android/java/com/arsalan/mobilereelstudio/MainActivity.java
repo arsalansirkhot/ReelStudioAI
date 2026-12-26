@@ -6,6 +6,7 @@ import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.ContentValues;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.res.AssetFileDescriptor;
 import android.net.Uri;
 import android.os.Bundle;
@@ -57,8 +58,10 @@ public class MainActivity extends Activity {
     private WebView web;
     /** The page's process was stopped by Android and the app started it again. */
     private static boolean restarted;
-    /** The page asked for the video of last time, so the picker is not needed. */
-    private volatile boolean sameVideo;
+    /** The project whose video the page asked for, so the picker is not needed. */
+    private volatile String wantedVideo;
+    /** The video that was chosen last. */
+    private volatile String chosen;
     /** The picker that is open is for a video, and not for a script or a word list. */
     private boolean forVideo;
     private ValueCallback<Uri[]> picker;
@@ -152,21 +155,19 @@ public class MainActivity extends Activity {
         tell("onMusic", new JSONObject());
     }
 
-    /** Remembers the video that was opened, so that the work can be continued later without choosing it again. */
+    /** Keeps the right to read the chosen video, so that a project can be continued later without choosing it again. */
     private void keepVideo(Uri video) {
-        String old = getPreferences(MODE_PRIVATE).getString("video", null);
         try {
             getContentResolver().takePersistableUriPermission(video, Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            if (old != null && !old.equals(video.toString())) getContentResolver().releasePersistableUriPermission(Uri.parse(old), Intent.FLAG_GRANT_READ_URI_PERMISSION);
         } catch (SecurityException e) {
             Log.w("MobileReelStudio", e);                                  // it can then not be opened by itself next time
         }
-        getPreferences(MODE_PRIVATE).edit().putString("video", video.toString()).apply();
+        chosen = video.toString();
     }
 
-    /** The video of last time, or null when it can no longer be read. */
-    private Uri lastVideo() {
-        String s = getPreferences(MODE_PRIVATE).getString("video", null);
+    /** The video of a project, or null when it can no longer be read. */
+    private Uri videoOf(String id) {
+        String s = getPreferences(MODE_PRIVATE).getString("video:" + id, null);
         if (s == null) return null;
         try (AssetFileDescriptor f = getContentResolver().openAssetFileDescriptor(Uri.parse(s), "r")) {
             return f == null ? null : Uri.parse(s);
@@ -240,9 +241,9 @@ public class MainActivity extends Activity {
         public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
             if (picker != null) picker.onReceiveValue(null);
             picker = callback;
-            if (sameVideo) {
-                sameVideo = false;
-                Uri video = lastVideo();
+            if (wantedVideo != null) {
+                Uri video = videoOf(wantedVideo);
+                wantedVideo = null;
                 picker = null;
                 callback.onReceiveValue(video == null ? null : new Uri[] {video});
                 if (video == null) tell("onLost", new JSONObject());
@@ -328,10 +329,10 @@ public class MainActivity extends Activity {
         private RandomAccessFile out;
         private Uri saved;
 
-        /** The next request for a file gets the video of last time. */
+        /** The next request for a file gets the video of this project. */
         @JavascriptInterface
-        public void again() {
-            sameVideo = true;
+        public void again(String id) {
+            wantedVideo = id;
         }
 
         /** True once, after the page had to be started again. */
@@ -342,26 +343,92 @@ public class MainActivity extends Activity {
             return was;
         }
 
-        /** Keeps the work. The old file is only replaced once the new one is complete. */
+        /** The projects as a list of what keepCard got. */
         @JavascriptInterface
-        public void keep(String work) {
-            File next = new File(getFilesDir(), "work.new");
-            try (OutputStream to = new FileOutputStream(next)) {
-                to.write(work.getBytes(StandardCharsets.UTF_8));
-            } catch (IOException e) {
-                Log.w("MobileReelStudio", e);
-                return;
+        public String projects() {
+            File old = new File(getFilesDir(), "work.json");               // from versions that kept one video only
+            if (old.exists() && old.renameTo(project("first", ".json"))) {
+                SharedPreferences kept = getPreferences(MODE_PRIVATE);
+                kept.edit().putString("video:first", kept.getString("video", null)).apply();
             }
-            next.renameTo(new File(getFilesDir(), "work.json"));
+            JSONArray list = new JSONArray();
+            File[] all = project("x", "").getParentFile().listFiles();
+            for (File f : all == null ? new File[0] : all) {
+                String name = f.getName();
+                if (!name.endsWith(".json")) continue;
+                String id = name.substring(0, name.length() - 5);
+                try {
+                    list.put(new JSONObject(read(project(id, ".card"))));
+                } catch (IOException | org.json.JSONException e) {
+                    list.put(object("id", id, "edited", f.lastModified()));
+                }
+            }
+            return list.toString();
+        }
+
+        /** Keeps the work of a project. */
+        @JavascriptInterface
+        public String keep(String id, String work) {
+            return write(project(id, ".json"), work);
+        }
+
+        /** Keeps what the list of projects shows. */
+        @JavascriptInterface
+        public String keepCard(String id, String card) {
+            return write(project(id, ".card"), card);
         }
 
         @JavascriptInterface
-        public String kept() {
+        public String kept(String id) {
             try {
-                return new String(Files.readAllBytes(new File(getFilesDir(), "work.json").toPath()), StandardCharsets.UTF_8);
+                return read(project(id, ".json"));
             } catch (IOException e) {
                 return "null";
             }
+        }
+
+        /** The video that was chosen last belongs to this project. */
+        @JavascriptInterface
+        public void own(String id) {
+            if (chosen != null) getPreferences(MODE_PRIVATE).edit().putString("video:" + id, chosen).apply();
+        }
+
+        /** Deletes a project. The video itself stays where it is. */
+        @JavascriptInterface
+        public void drop(String id) {
+            SharedPreferences kept = getPreferences(MODE_PRIVATE);
+            String video = kept.getString("video:" + id, null);
+            kept.edit().remove("video:" + id).apply();
+            for (String end : new String[] {".json", ".card"}) project(id, end).delete();
+            if (video == null || kept.getAll().containsValue(video)) return;
+            try {
+                getContentResolver().releasePersistableUriPermission(Uri.parse(video), Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            } catch (SecurityException ignored) {
+                // it was not held any more
+            }
+        }
+
+        private File project(String id, String end) {
+            File folder = new File(getFilesDir(), "projects");
+            folder.mkdirs();
+            return new File(folder, id.replaceAll("[^a-z0-9]", "") + end);
+        }
+
+        private String read(File f) throws IOException {
+            return new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8);
+        }
+
+        /** The old file is only replaced once the new one is complete and really on the storage. */
+        private synchronized String write(File f, String text) {
+            File next = new File(f.getPath() + ".new");
+            try (FileOutputStream to = new FileOutputStream(next)) {
+                to.write(text.getBytes(StandardCharsets.UTF_8));
+                to.getFD().sync();
+            } catch (IOException e) {
+                Log.w("MobileReelStudio", e);
+                return reason(e);
+            }
+            return next.renameTo(f) ? null : "the file could not be replaced";
         }
 
         /** Opens the folder picker. onMusic is called when a folder was chosen. */

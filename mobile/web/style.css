@@ -46,6 +46,16 @@ h2 { font-size: 16px; margin: 20px 0 4px; }
 #start { min-height: 100%; padding: 24px; display: flex; flex-direction: column; justify-content: center; gap: 16px; max-width: 480px; margin: auto; }
 #start p { margin: 0; color: var(--soft); }
 #start .main { margin-top: 12px; }
+#start .note { font-size: 14px; }
+#projectList { list-style: none; margin: 12px 0 0; padding: 0; }
+#projectList li { display: flex; align-items: center; border-top: 1px solid var(--line); padding: 8px 0; }
+#projectList .open { flex: 1; min-width: 0; justify-content: flex-start; gap: 12px; background: none; border-radius: 10px; padding: 0; text-align: left; }
+#projectList .open > :first-child { width: 56px; height: 56px; border-radius: 10px; background: var(--raised); flex: none; }
+#projectList .open span { min-width: 0; overflow-wrap: anywhere; }
+#projectList .ask { flex-wrap: wrap; gap: 8px; }
+#projectList .ask p, #projectList .ask input { flex: 1 0 100%; }
+#projectList .ask button { flex: 1; }
+#projectList input { font: inherit; color: var(--ink); background: var(--raised); border: 1px solid var(--line); border-radius: 12px; min-height: 48px; padding: 0 14px; }
 
 #editor { height: 100%; display: grid; grid-template: auto minmax(0, 1fr) auto auto auto / minmax(0, 1fr); max-width: 560px; margin: auto; }
 header { display: flex; align-items: center; justify-content: space-between; padding: 6px 10px; grid-area: 1 / 1; }

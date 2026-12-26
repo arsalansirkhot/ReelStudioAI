@@ -8,7 +8,7 @@ import { Timeline } from './timeline.js';
 import { HOOK_FONTS, brightAt, drawHook, drawOutro, hookLength, hookSoundAt, introPhrases, typedPhrases } from './hook.js';
 import { steadied } from './steady.js';
 import { hookSound, useShutter } from './music.js';
-import { forgetParts, keepPart, keepWork, keptPart, keptWork } from './keep.js';
+import { dropProject, keepCard, keepPart, keepWork, keptPart, keptWork, newProject, projects, trimParts } from './keep.js';
 import { openVideo, openSong, readAudio, exportVideo, cutOut, drawPerson, cutOutPainter, measureShake, layOf, thumbnails, isHeavy, lightCopy, BufferTarget, StreamTarget } from './export.js';
 
 const $ = (id) => document.getElementById(id);
@@ -32,11 +32,11 @@ worker.onmessage = ({ data }) => {
 worker.onerror = (e) => { for (const w of waiting.values()) w.no(new Error(e.message || 'The sound engine stopped.')); waiting.clear(); };
 const run = (job, args, tick) => new Promise((ok, no) => { waiting.set(++jobId, { ok, no, tick }); worker.postMessage({ id: jobId, job, args }); });
 
-function busy(msg, cancel) {
+function busy(msg, cancel, label = 'Cancel') {
   $('busy').hidden = !msg;
   if (!msg) return;
   $('busyMsg').textContent = msg; $('busyBar').removeAttribute('value');
-  $('busyCancel').hidden = !cancel; $('busyCancel').onclick = cancel || null;
+  $('busyCancel').hidden = !cancel; $('busyCancel').onclick = cancel || null; $('busyCancel').textContent = label;
 }
 const tick = (p) => { $('busyBar').value = p; };
 let toastTimer;
@@ -159,9 +159,12 @@ const P = {
   get ended() { return !this.only && !!outro && this.pos >= D.totalOf(keep); },
   buffer() {
     if (!this.only && !this.original) {
+      const key = soundKey();
+      if (this.whole?.key === key) return this.whole.b;                    // changing a text does not change the sound
       return soundtrack().then((sides) => {
         const b = this.ctx.createBuffer(sides.length, sides[0].length, D.RATE);
         sides.forEach((x, c) => b.copyToChannel(x, c));
+        this.whole = { key, b };
         return b;
       });
     }
@@ -175,6 +178,7 @@ const P = {
     return b;
   },
   load(pos) {
+    if (this.playing && this.buf && !this.only && !this.original && this.whole?.b === this.buf && this.whole.key === soundKey()) return;   // nothing that is heard or cut has changed: play on
     const was = this.playing || !!this.again;
     this.stop();
     this.buf = null;
@@ -265,6 +269,8 @@ function mixWorker() {
   mixer.onerror = (e) => { for (const w of mixing.values()) w.no(new Error(e.message || 'the mixing stopped')); mixing.clear(); mixer = song = null; };
   return mixer;
 }
+/** Two times the same text here means the same sound. */
+const soundKey = () => JSON.stringify([V.url, S.clean && S.strength, keep, full(), S.music, !!song, hook && S.hook.sound !== 'none' ? [S.hook.sound, S.hook.volume, hookSoundAt(hook), shutterIn] : 0]);
 function soundtrack() {
   const voice = D.cutAudio(sound()?.pcm || V.raw, keep), seconds = full(), music = S.music.id && song ? { level: S.music.level, repeat: S.music.repeat } : null;
   const effect = (hook && S.hook.sound !== 'none' ? { sides: hookSound(S.hook.sound), at: hookSoundAt(hook), volume: S.hook.volume / 100 } : null);
@@ -396,7 +402,7 @@ async function ensureSteady(strength) {
         const left = (performance.now() - from) / p * (1 - p) / 1000;
         $('busyMsg').textContent = `Measuring the shake in every frame… ${Math.round(p * 100)}%${p > 0.05 ? `, about ${left < 60 ? `${Math.ceil(left)} s` : `${Math.ceil(left / 60)} min`} left` : ''}`; tick(p);
       }, stop.signal);
-      keepPart('shake', signature(mine.file), mine.shake);
+      keepPart(mine.project, 'shake', signature(mine.file), mine.shake);
     }
     busy('Smoothing the movement…');
     mine.steady = { ...mine.steady, [strength]: await ask({ ...mine.shake, strength }) };
@@ -990,29 +996,44 @@ function filled(saved) {
   for (const [k, v] of Object.entries(defaults())) if (v && typeof v === 'object' && !Array.isArray(v)) s[k] = { ...v, ...s[k] };
   return s;
 }
-let keptText = '', keepTimer = 0;
-/** Writes down where the work is. Only when something changed. */
+let keptText = '', keptEdit = '', keepTimer = 0, keepFailed = false;
+/** Writes the project down when something changed. While the video plays, only its edits count and not the place. */
 function keepNow() {
   clearTimeout(keepTimer);
   if (!V?.ready) return;
+  const edit = V.project + JSON.stringify([S, [...seen]]);
+  if (P.playing && edit === keptEdit) return;
   const text = JSON.stringify({ of: signature(V.file), name: V.file.name, S, pos: P.only ? P.back : P.pos, seen: [...seen] });
   if (text === keptText) return;
-  keptText = text;
-  try { keepWork(text); } catch (e) { console.error(e); }
+  try {
+    keepWork(V.project, text);
+    keptText = text; keptEdit = edit;
+    keepCard({ ...V.card, id: V.project, of: signature(V.file), duration: V.duration, length: full(), edited: Date.now(), picture: (V.card.picture ||= smallPicture()) });
+    keepFailed = false;
+  } catch (e) { console.error(e); if (!keepFailed) toast(`Your work could not be saved: ${e.message}. Make some room on the phone.`); keepFailed = true; }
 }
-function keepSoon() { clearTimeout(keepTimer); keepTimer = setTimeout(keepNow, 400); }
+/** The picture of a project in the list. */
+function smallPicture() {
+  const first = V.thumbs[Math.min(2, V.thumbs.length - 1)]?.c;
+  if (!first) return '';
+  const c = document.createElement('canvas'), k = 112 / Math.min(first.width, first.height);
+  c.width = c.height = 112;
+  c.getContext('2d').drawImage(first, (112 - first.width * k) / 2, (112 - first.height * k) / 2, first.width * k, first.height * k);
+  return c.toDataURL('image/jpeg', 0.75);
+}
+function keepSoon() { clearTimeout(keepTimer); keepTimer = setTimeout(keepNow, 200); }
 setInterval(keepNow, 3000);
 
 /** Puts the kept choices back, with everything they need. What cannot be made again is switched off, and said. */
 async function putBack(work) {
   const s = filled(work.S), of = signature(V.file), lost = [];
   if (s.clean) {
-    const kept = await keptPart('clean', of);
+    const kept = await keptPart(V.project, 'clean', of);
     if (kept?.strength === s.strength) { busy('Getting your work back…'); V.cleaned = { [s.strength]: { pcm: kept.pcm, ...await run('analyse', { pcm: kept.pcm }) } }; }
     else if (!(await ensureClean(s.strength))) { s.clean = false; lost.push('the cleaned sound'); }
   }
   if (s.steady.on) {
-    V.shake = await keptPart('shake', of);
+    V.shake = await keptPart(V.project, 'shake', of);
     if (!(await ensureSteady(s.steady.strength))) { s.steady.on = false; lost.push('Stabilise'); }
   }
   if (s.music.id && !(await ensureSong(s.music))) { s.music.id = null; lost.push('the music'); }
@@ -1022,7 +1043,8 @@ async function putBack(work) {
   if (lost.length) toast(`Your work is back, but without ${lost.join(' and ')}. You can switch it on again.`);
 }
 
-async function load(file, work) {
+/** card: the project this video belongs to, with its work; without it a new project begins. */
+async function load(file, card, work) {
   phone?.awake(true);
   try {
     $('startMsg').textContent = '';
@@ -1035,24 +1057,27 @@ async function load(file, work) {
     let peak = 0;
     for (const v of raw) if (Math.abs(v) > peak) peak = Math.abs(v);
     if (peak < 0.001) throw new Error('The sound in this video is silent, so there are no pauses to find.');
-    if (work && work.of !== signature(file)) work = null;
-    keepNow(); if (!work) forgetParts();
+    P.stop(); keepNow();
     if (V) { for (const u of [V.url, V.lightUrl]) if (u) URL.revokeObjectURL(u); V.input.dispose(); }
-    V = { ...src, file, raw, db, peaks, lufs, peak, cleaned: {}, repeats: [], thumbs: [], url: URL.createObjectURL(file) };
+    card ??= { id: newProject(), name: file.name.replace(/\.[^.]*$/, '') };
+    phone?.own?.(card.id);
+    V = { ...src, file, project: card.id, card, raw, db, peaks, lufs, peak, cleaned: {}, repeats: [], thumbs: [], url: URL.createObjectURL(file) };
     V.lay = layOf(V, V.url);
     S = defaults(); song = null; songStop(); overlaid = 'old'; history = []; undone = []; seen.clear(); pick = null; whole = [[0, V.duration]]; line.pps = 62; line.at = 0;
     S.subSize = usualSize(V);                               // the sample's size; tall videos need larger letters
     await Promise.all([...FONTS, ...HOOK_FONTS].map((f) => document.fonts.load(f, 'Aaअ'))); sel = null; keep = []; P.pos = 0; P.original = false;
     $('start').hidden = true; $('editor').hidden = false; $('done').hidden = true;
+    $('find').hidden = true; P.whole = null;
     picture.open(V.url);
     openTab(null);
     refresh();
     await V.lay;                                                           // before anything can be played, so it does not slow that down
     if (work) await putBack(work);
     V.ready = true; keepNow();
-    busy();
     drawThumbs(V);
-    makeLight(V, work);
+    await firstLight(V);
+    busy();
+    trimParts(projects().map((p) => p.id));
     await lookForRepeats();
   } catch (e) {
     console.error(e);
@@ -1069,20 +1094,47 @@ async function drawThumbs(mine) {
   catch (e) { console.error(e); }                                          // the timeline works without them
 }
 
-/** Makes the light copy for the preview while the person is already working. It waits while the video plays or is saved. */
-async function makeLight(mine, work) {
-  const note = $('lightNote'), pause = (ms) => new Promise((ok) => setTimeout(ok, ms));
+/**
+ * Makes the light copy for the preview, or takes the kept one. It waits while the video plays, is transcribed or saved.
+ * Android can take the video hardware away at any time, for example when another app comes to the front. Then it begins
+ * again, because without the copy the full video has to play, and that can be very slow.
+ */
+async function makeLight(mine, onPart) {
+  const note = $('lightNote'), pause = (ms) => new Promise((ok) => setTimeout(ok, ms)), of = signature(mine.file);
+  const ready = async () => { while (V === mine && (P.playing || saving || document.hidden || (!onPart.first && !$('busy').hidden))) await pause(200); return V === mine; };
+  note.onclick = null;
+  let copy = await keptPart(mine.project, 'light', of);
+  for (let tries = 0; !copy && V === mine && tries < 6; tries++) {
+    if (tries) await pause(1000);
+    if (!(await ready())) return;
+    try {
+      copy = await lightCopy(mine, (p) => { if (V === mine) onPart(p); }, ready);
+      if (!copy) { if (V === mine) note.hidden = true; return; }           // another video was opened, or this phone cannot make one
+      keepPart(mine.project, 'light', of, copy);
+    } catch (e) { console.error(e); }
+  }
+  if (V !== mine) return;
+  note.hidden = !!copy;
+  if (copy) { mine.lightUrl = URL.createObjectURL(copy); useLight(); return; }
+  note.textContent = 'Playback can be slow. Tap to fix it.';
+  note.onclick = () => makeLight(mine, lightPart());
+}
+function lightPart() { return (p) => { $('lightNote').hidden = false; $('lightNote').textContent = `Making playback smooth… ${Math.round(p * 100)}%`; }; }
+/** Right after opening, the copy comes first. The person can also begin at once and have it made in between. */
+function firstLight(mine) {
   if (!isHeavy(mine)) return;
-  const ready = async () => { while (V === mine && (P.playing || saving)) await pause(200); return V === mine; };
-  try {
-    let copy = work && await keptPart('light', signature(mine.file));
-    if (!copy) {
-      copy = await lightCopy(mine, (p) => { if (V === mine) { note.hidden = false; note.textContent = `Making playback smooth… ${Math.round(p * 100)}%`; } }, ready);
-      if (copy) keepPart('light', signature(mine.file), copy);
-    }
-    if (copy && V === mine) { mine.lightUrl = URL.createObjectURL(copy); useLight(); }
-  } catch (e) { console.error(e); }                                        // the preview then keeps using the video itself
-  if (V === mine) note.hidden = true;
+  return new Promise((ok) => {
+    const later = lightPart(), from = performance.now();
+    const onPart = (p) => {
+      if (!onPart.first) return later(p);
+      const left = (performance.now() - from) / p * (1 - p) / 1000;
+      $('busyMsg').textContent = `Getting the video ready for smooth playback, once for each project… ${Math.round(p * 100)}%${p > 0.05 ? `, about ${left < 60 ? `${Math.ceil(left)} s` : `${Math.ceil(left / 60)} min`} left` : ''}`; tick(p);
+    };
+    const go = () => { onPart.first = false; ok(); };
+    onPart.first = true;
+    busy('Getting the video ready for smooth playback…', go, 'Start now');
+    makeLight(mine, onPart).then(go);
+  });
 }
 /** Shows the light copy from the next standstill on. */
 function useLight() {
@@ -1111,7 +1163,7 @@ async function ensureClean(strength) {
   busy('Cleaning the sound on your phone…');
   try {
     V.cleaned = { [strength]: await run('clean', { pcm: V.raw, strength }, tick) };
-    keepPart('clean', signature(V.file), { strength, pcm: V.cleaned[strength].pcm });
+    keepPart(V.project, 'clean', signature(V.file), { strength, pcm: V.cleaned[strength].pcm });
     return true;
   }
   catch (e) { console.error(e); toast(`The sound could not be cleaned: ${e.message}`); return false; }
@@ -1201,17 +1253,67 @@ function onSlide(id, fn) {
   $(id).addEventListener('input', () => { change((s) => fn(s, Number($(id).value)), { undo: fresh }); fresh = false; });
   $(id).addEventListener('change', () => { fresh = true; });
 }
-// The work of last time. The person taps Continue; Android then hands over the same video without asking for it.
-let work = keptWork();
-$('again').hidden = !work?.S;
-if (work?.S) {
-  $('pick').className = 'wide'; $('againNote').textContent = `${phone?.restarted?.() ? 'The app had to start again. Your work is safe. ' : ''}Your last video, ${work.name}, is kept with all your edits.`;
+// The start screen: all projects, and a new one. For a project Android hands over its video without asking for it.
+let opened = null, naming = null, dropping = null;                         // the project whose video is awaited; the one being renamed; the one to delete
+const ago = (t) => {
+  const d = new Date(t), days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(t).setHours(0, 0, 0, 0)) / 864e5), at = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  return days <= 0 ? `today, ${at}` : days === 1 ? `yesterday, ${at}` : d.toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' });
+};
+function drawHome() {
+  const list = projects();
+  $('intro').hidden = list.length > 0; $('projects').hidden = !list.length; $('pick').textContent = list.length ? 'New project' : 'Choose a video';
+  $('projectList').replaceChildren(...list.map((p) => {
+    const li = document.createElement('li'), button = (label, cls, fn) => { const b = document.createElement('button'); b.textContent = label; b.className = cls; b.onclick = fn; return b; };
+    if (dropping === p.id) {
+      const q = document.createElement('p'); q.textContent = `Delete the project “${p.name}”? Your edits are lost. The video itself stays on the phone.`;
+      li.append(q, button('Keep it', '', () => { dropping = null; drawHome(); }), button('Delete', 'red', async () => {
+        dropping = null;
+        if (V?.project === p.id) { V.ready = false; URL.revokeObjectURL(V.url); if (V.lightUrl) URL.revokeObjectURL(V.lightUrl); V = null; }
+        await dropProject(p.id); drawHome();
+      }));
+      li.className = 'ask'; return li;
+    }
+    if (naming === p.id) {
+      const input = document.createElement('input'); input.type = 'text'; input.value = p.name; input.maxLength = 60; input.enterKeyHint = 'done'; input.setAttribute('aria-label', 'Name of the project');
+      const store = () => {
+        const name = input.value.trim() || p.name; naming = null;
+        try { if (V?.project === p.id) V.card.name = name; keepCard({ ...p, name }); } catch (e) { toast(`The name could not be saved: ${e.message}.`); }
+        drawHome();
+      };
+      input.onkeydown = (e) => { if (e.key === 'Enter') store(); };
+      li.append(input, button('Cancel', '', () => { naming = null; drawHome(); }), button('Save', 'go', store)); setTimeout(() => input.focus());
+      li.className = 'ask'; return li;
+    }
+    const open = document.createElement('button'), pic = document.createElement(p.picture ? 'img' : 'i'), text = document.createElement('span'), note = document.createElement('small');
+    if (p.picture) { pic.src = p.picture; pic.alt = ''; }
+    text.textContent = p.name; note.textContent = [p.length ? minutes(p.length) : '', p.edited ? ago(p.edited) : ''].filter(Boolean).join(' · ');
+    text.append(note); open.append(pic, text); open.className = 'open'; open.onclick = () => openProject(p);
+    li.append(open, button('Rename', 'quiet', () => { naming = p.id; dropping = null; drawHome(); }), button('Delete', 'quiet', () => { dropping = p.id; naming = null; drawHome(); }));
+    return li;
+  }));
 }
-let resuming = false;
-$('resume').onclick = () => { resuming = true; phone?.again?.(); $('file').click(); };
-$('pick').onclick = () => { resuming = false; $('file').click(); };
-$('close').onclick = () => { P.stop(); resuming = false; $('file').click(); };
-$('file').onchange = () => { const f = $('file').files[0]; $('file').value = ''; if (f) load(f, resuming ? work : null); };
+/** Back to the projects. The open one stays ready, so going back into it takes no time. */
+function goHome() {
+  P.stop(); songStop(); P.show(true); keepNow();
+  opened = naming = dropping = null; $('startMsg').textContent = ''; $('editor').hidden = true; $('start').hidden = false; drawHome();
+}
+function openProject(p) {
+  if (V?.project === p.id) { $('start').hidden = true; $('editor').hidden = false; layoutFrame(); P.show(true); return; }
+  opened = p; phone?.again?.(p.id); $('file').click();
+}
+drawHome();
+if (phone?.restarted?.()) $('startMsg').textContent = 'The app had to start again. Your work is safe: open your project to go on.';
+$('pick').onclick = () => { opened = null; $('file').click(); };
+$('close').onclick = goHome;
+$('file').onchange = () => {
+  const f = $('file').files[0], mine = opened; $('file').value = ''; opened = null;
+  if (!f) return;
+  if (!mine) return load(f);
+  const work = keptWork(mine.id);
+  if (!work) { $('startMsg').textContent = 'The edits of this project could not be read.'; return; }
+  if (work.of !== signature(f)) { opened = mine; $('startMsg').textContent = `This is not the video of “${mine.name}”. That one is called ${work.name}. Tap the project to choose again.`; return; }
+  load(f, { ...mine }, work);
+};
 $('play').onclick = () => { if (P.playing || P.again) { P.stop(); P.show(true); } else P.start(); };
 /** Undo and Redo: takes the last state from one list and puts the present one in the other. */
 async function goBack(from, to) {
@@ -1398,10 +1500,14 @@ $('wordsFile').onchange = async () => {
 $('scriptMatch').onclick = matchScript;
 $('export').onclick = save;
 $('share').onclick = () => phone?.share();
-new ResizeObserver(() => { if (V) { layoutFrame(); line.draw(); } }).observe($('stage'));
-new ResizeObserver(() => { if (V) line.draw(); }).observe($('line'));
-/** Android could not open the kept video: it was moved, deleted, or may no longer be read. */
-window.onLost = () => { $('startMsg').textContent = 'The video could not be opened by itself. Choose the same video once, and your edits come back.'; $('pick').onclick = () => $('file').click(); };
+new ResizeObserver(() => { if (V && $('stage').clientWidth) { layoutFrame(); line.draw(); } }).observe($('stage'));
+new ResizeObserver(() => { if (V && $('line').clientWidth) line.draw(); }).observe($('line'));
+/** Android could not open the video of a project: it was moved, deleted, or may no longer be read. */
+window.onLost = () => {
+  const p = opened;
+  if (p) $('startMsg').textContent = `The video of “${p.name}” could not be opened by itself. Choose the same video once, and your edits come back.`;
+  if (p) { $('find').hidden = false; $('find').onclick = () => { $('find').hidden = true; opened = p; $('file').click(); }; }
+};
 window.onHide = () => { songStop(); if (P.playing) { P.stop(); P.show(true); } keepNow(); };       // also called by Android when the app is left
 document.addEventListener('visibilitychange', () => { if (document.hidden) window.onHide(); });
 /** Android's Back button: true means the app dealt with it. */
@@ -1415,6 +1521,8 @@ window.onBack = () => {
   if (greying) { $('monoCancel').click(); return true; }
   if (pick) { choosePick(null); return true; }
   if (tool) { openTab(null); return true; }
+  if (naming || dropping) { naming = dropping = null; drawHome(); return true; }
+  if (!$('editor').hidden) { goHome(); return true; }
   return false;
 };
 if (!window.VideoEncoder || !window.AudioDecoder || !HTMLScriptElement.supports?.('importmap')) {

@@ -14,6 +14,10 @@ Third-party parts: Poppins, Anton and Figtree fonts (OFL), eSpeak NG (GPL-3.0, r
 
 Kokni and Hindi can also be put into English. This uses another download, Whisper large-v3 (1.1 GB). Its Hindi is good; its Kokni is often wrong and needs checking.
 
+## Projects
+
+Every video is a project. `web/keep.js` writes its choices down 0.2 s after each change, through the Android side into `files/projects/ID.json` (the old file is replaced only once the new one is complete), and what took long to work out into the browser's database. The start screen lists the projects; Android keeps the right to read each project's video. Work kept by versions before 2.6 becomes the first project.
+
 ## Hook, outro and music
 
 These follow the desktop app's Visual hook, Outro and Add audio pages. `web/hook.js` draws the opening and the end card, for the preview and the saved video alike. For the opening words, `web/cutout.js` cuts the person out of the first seconds in the background, and `drawPerson` in `export.js` puts them in front of the words. `web/music.js` mixes the music under the voice and makes the hook's two sounds itself; the desktop app's own shutter, which is not in this repository, can come with the private words file. The person picks a music folder once; Android then lets the app read that folder and nothing else, so no permission is needed.

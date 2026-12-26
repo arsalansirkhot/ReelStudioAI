@@ -8,6 +8,7 @@ import json
 import mimetypes
 import os
 import queue
+import re
 import secrets
 import shutil
 import subprocess
@@ -22,6 +23,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 WEB = HERE / "web"
 DATA = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".local/share") / "MobileReelStudio on laptop"
+PROJECTS = DATA / "projects"
 SAVED = Path.home() / "Videos" / "MobileReelStudio"
 PORT = 47811
 TOKEN = secrets.token_urlsafe(16)
@@ -173,24 +175,62 @@ class Phone:
     last = None
     temp = DATA / "saving.mp4"
 
+    chosen = None
+
     def video(self, same):
-        path = Settings.all().get("video") if same else dialog("file", "Choose a video", [["Videos", "*.mp4 *.mov *.m4v *.mkv *.webm *.3gp"]])
+        """same: the project whose video is wanted, or None to choose one."""
+        path = Settings.all().get(f"video:{same}") if same else dialog("file", "Choose a video", [["Videos", "*.mp4 *.mov *.m4v *.mkv *.webm *.3gp"]])
         if not path or not os.path.isfile(path):
             return None
-        Settings.put("video", path)
+        Phone.chosen = path
         s = os.stat(path)
         return {"name": os.path.basename(path), "time": int(s.st_mtime * 1000), "type": mimetypes.guess_type(path)[0] or "video/mp4", "id": int(s.st_mtime)}
 
-    def keep(self, work):
-        new = DATA / "work.new"
-        new.write_text(work, "utf-8")
-        os.replace(new, DATA / "work.json")
+    def own(self, id):
+        if Phone.chosen:
+            Settings.put(f"video:{id}", Phone.chosen)
 
-    def kept(self):
+    def projects(self):
+        PROJECTS.mkdir(parents=True, exist_ok=True)
+        old = DATA / "work.json"                                           # from versions that kept one video only
+        if old.exists():
+            os.replace(old, PROJECTS / "first.json")
+            Settings.put("video:first", Settings.all().get("video"))
+        cards = []
+        for f in PROJECTS.glob("*.json"):
+            try:
+                cards.append(json.loads(f.with_suffix(".card").read_text("utf-8")))
+            except (OSError, ValueError):
+                cards.append({"id": f.stem, "edited": int(f.stat().st_mtime * 1000)})
+        return json.dumps(cards)
+
+    def project(self, id, end):
+        return PROJECTS / (re.sub("[^a-z0-9]", "", id) + end)
+
+    def save(self, path, text):
+        new = Path(f"{path}.new")
         try:
-            return (DATA / "work.json").read_text("utf-8")
+            PROJECTS.mkdir(parents=True, exist_ok=True)
+            new.write_text(text, "utf-8")
+            os.replace(new, path)
+        except OSError as e:
+            return str(e)
+
+    def keep(self, id, work):
+        return self.save(self.project(id, ".json"), work)
+
+    def keepCard(self, id, card):
+        return self.save(self.project(id, ".card"), card)
+
+    def kept(self, id):
+        try:
+            return self.project(id, ".json").read_text("utf-8")
         except OSError:
             return "null"
+
+    def drop(self, id):
+        for end in (".json", ".card"):
+            self.project(id, end).unlink(missing_ok=True)
 
     def musicPick(self):
         def choose():
@@ -354,7 +394,7 @@ class Server(BaseHTTPRequestHandler):
         if path == "/events":
             return self.events() if self.mine() else None
         if path == "/video":
-            return self.send_file(Settings.all().get("video", "")) if self.mine() else None
+            return self.send_file(Phone.chosen or "") if self.mine() else None
         if path.startswith("/music/"):
             return self.send_file(Path(Settings.all().get("music", "")) / os.path.basename(path))
         file = (WEB / path.lstrip("/")).resolve()
