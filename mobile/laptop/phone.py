@@ -223,12 +223,25 @@ class Reel:
         os.replace(fresh, cls.tools)
 
     @classmethod
+    def song(cls, link):
+        """The page of a sound. yt-dlp does not know these, so soundpage.py reads it, with the same way of asking (curl-cffi)."""
+        code, said = cls.call([str(HERE / "soundpage.py"), link.rstrip("/").rsplit("/", 1)[1]], {**os.environ, "PYTHONPATH": str(cls.tools), "PYTHONIOENCODING": "utf-8"})
+        if code == 0 and cls.sound():
+            return {**json.loads((cls.files / "about.json").read_text("utf-8")), "picture": cls.picture() is not None}
+        print("\n".join(said))
+        why = {3: "Instagram could not be reached. Check that the laptop is online, then try again.", 4: "Instagram does not give this sound. It may have been removed."}
+        raise OSError(why.get(code, "Instagram did not give this sound. It may be blocking downloads right now. Try again later, or use the link of a reel that has this sound."))
+
+    @classmethod
     def get(cls, link):
         """Returns what the page needs to know. The files are in cls.files afterwards."""
         shutil.rmtree(cls.files, ignore_errors=True)
         cls.files.mkdir(parents=True)
         if not cls.tools.is_dir():
             cls.install(False)
+        if "/audio/" in link:
+            tell("onReel", {"say": "Getting the sound…"})
+            return cls.song(link)
         while True:
             tell("onReel", {"say": "Getting the reel…"})
             code, said = cls.call(["-m", "yt_dlp", "--ignore-config", "--no-cache-dir", "--playlist-items", "1", "--no-warnings", "--newline", "--progress-template", "part %(progress._percent_str)s",
@@ -455,7 +468,7 @@ class Phone:
 
     def reel(self, link):
         """Gets the sound of a reel. The page hears about it through onReel, and then loads /reel."""
-        if not re.fullmatch(r"https://www\.instagram\.com/(share/(reel/|p/)?|reel/|p/|tv/)[\w-]+/", link):
+        if not re.fullmatch(r"https://www\.instagram\.com/((share/(reel/|p/)?|reel/|p/|tv/)[\w-]+|reels/audio/\d+)/", link):
             raise ValueError("not a reel")
 
         def get():

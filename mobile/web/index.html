@@ -25,7 +25,7 @@
   <h2 id="newTitle">Start something new</h2>
   <button class="kind" id="pick"><svg class="i" aria-hidden="true"><use href="#i-shape"/></svg><span>Single video<small>One clip of you talking.</small></span></button>
   <button class="kind" id="pickVlog"><svg class="i" aria-hidden="true"><use href="#i-clips"/></svg><span>Vlog<small>Several clips: you talk, and B-roll plays on top or on its own.</small></span></button>
-  <button class="kind" id="pickAudio"><svg class="i" aria-hidden="true"><use href="#i-music"/></svg><span>Audio download<small>Save only the sound, from your video or an Instagram reel link.</small></span></button>
+  <button class="kind" id="pickAudio"><svg class="i" aria-hidden="true"><use href="#i-music"/></svg><span>Audio download<small>Save only the sound, from your video or an Instagram link.</small></span></button>
   <p id="startMsg" role="status"></p>
   <button class="wide" id="find" hidden>Choose the video</button>
   <div id="projects" hidden><h2>Your projects</h2><p class="note">Everything you do is saved by itself.</p><ul id="projectList"></ul></div>
@@ -37,10 +37,11 @@
     <div>
       <div class="choices" id="auFrom" role="radiogroup" aria-label="Where the sound comes from"><button data-v="video">From a video</button><button data-v="link">Instagram link</button></div>
       <button class="wide" id="auVideo"><svg class="i" aria-hidden="true"><use href="#i-shape"/></svg>Choose a video</button>
-      <div class="field" id="auLinkBox"><svg class="i" aria-hidden="true"><use href="#i-link"/></svg><input id="auLink" type="url" inputmode="url" enterkeyhint="go" autocomplete="off" spellcheck="false" placeholder="Link of the reel" aria-label="Link of the reel"><button id="auPaste">Paste</button></div>
-      <p class="note" id="auLinkNote">For public reels. Only this uses the internet; everything else in the app stays offline. Use sounds that are yours or that you may use.</p>
+      <div class="field" id="auLinkBox"><svg class="i" aria-hidden="true"><use href="#i-link"/></svg><input id="auLink" type="url" inputmode="url" enterkeyhint="go" autocomplete="off" spellcheck="false" placeholder="Link of a reel or a sound" aria-label="Link of a reel or a sound"><button id="auPaste">Paste</button></div>
+      <p class="note" id="auLinkNote">For public reels and sound pages. Only this uses the internet; everything else in the app stays offline. Use sounds that are yours or that you may use.</p>
       <p id="auMsg" role="status"></p>
       <div id="auFound" hidden><div id="auPic"></div><p><b id="auTitle"></b><small id="auLong"></small></p><button id="auPlay" aria-label="Listen"></button></div>
+      <p class="note" id="auPreview" hidden>This song is from Instagram’s music library. Instagram does not let the whole song be saved, so you get the short preview it plays to visitors. For the whole song, add it in Instagram when you post.</p>
     </div>
     <div id="auSet" hidden>
       <h2 id="auNameTitle">Name</h2>

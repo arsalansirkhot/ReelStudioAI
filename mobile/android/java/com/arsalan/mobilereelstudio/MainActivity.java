@@ -817,8 +817,8 @@ public class MainActivity extends Activity {
                             }
 
                             @Override
-                            public void ready(String by) {
-                                tell("onReel", object("ready", true, "by", by));
+                            public void ready(JSONObject found) {
+                                tell("onReel", object("ready", true, "by", found.optString("by"), "name", found.optString("name"), "preview", found.optBoolean("preview")));
                             }
 
                             @Override

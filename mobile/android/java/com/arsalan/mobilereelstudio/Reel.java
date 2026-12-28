@@ -26,7 +26,7 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 /**
- * Gets the video of a public Instagram reel, and is the only part of the app that uses the internet. It opens the reel's
+ * Gets the video of a public Instagram reel, or the sound of a public page of a sound, and is the only part of the app that uses the internet. It opens the reel's
  * public page in a hidden page of its own, which knows nothing of the app, reads there where the video is
  * (web/reelfind.js) and downloads it. Nobody is logged in, and nothing is sent but the link.
  */
@@ -34,13 +34,15 @@ class Reel {
     interface Listener {
         void part(double part);
 
-        void ready(String by);
+        /** found: what reelfind.js gave, with the names by, name and preview. */
+        void ready(JSONObject found);
 
         void failed(String why);
     }
 
-    static final Pattern LINK = Pattern.compile("https://www\\.instagram\\.com/(share/(reel/|p/)?|reel/|p/|tv/)([\\w-]+)/");
+    static final Pattern LINK = Pattern.compile("https://www\\.instagram\\.com/(share/(reel/|p/)?|reel/|p/|tv/|reels/audio/)([\\w-]+)/");
     private static final String BLOCKED = "Instagram did not give this reel. It may be private or removed, or Instagram is blocking downloads right now. Try again later, or save the video and use “From a video”.";
+    private static final String GONE = "Instagram does not give this sound. It may have been removed.";
     private static final String OFFLINE = "Instagram could not be reached. Check that the phone is online, then try again.";
     private static final int LOOK_EVERY = 500, LOOKS = 36;
     private static final long MOST = 1L << 30;
@@ -55,6 +57,8 @@ class Reel {
     /** Counts pages, so that a late answer of an earlier page is not taken for the present one. */
     private int turn;
     private boolean embed;
+    /** The link is of the page of a sound, not of a reel. */
+    private boolean sound;
     private volatile boolean over;
 
     Reel(Activity activity, File to, Listener listener) throws IOException {
@@ -75,6 +79,7 @@ class Reel {
         if (!m.matches()) throw new IllegalArgumentException("not a reel");
         if (m.group(1).startsWith("share")) code = null;                   // Instagram leads on to the reel's own address
         else code = m.group(3);
+        sound = m.group(1).equals("reels/audio/");
         page = new WebView(activity);
         WebSettings s = page.getSettings();
         s.setJavaScriptEnabled(true);
@@ -98,7 +103,7 @@ class Reel {
             }
         });
         page.layout(0, 0, 1080, 1920);                                     // never shown, but the page needs a size
-        open(link);
+        open(code == null || sound ? link : "https://www.instagram.com/p/" + code + "/");   // this page asks for a login less often than /reel/
     }
 
     private void open(String address) {
@@ -124,17 +129,18 @@ class Reel {
         if (page == null) return;
         if (code == null) {
             Matcher m = Pattern.compile("https://www\\.instagram\\.com/(?:[\\w.]+/)?(?:reels?|p|tv)/([\\w-]+)/?.*").matcher(String.valueOf(page.getUrl()));
-            if (!m.matches()) return;
+            if (!m.matches() || m.group(1).equals("audio")) return;
             code = m.group(1);
         }
-        page.evaluateJavascript(finder + "('" + code + "')", new ValueCallback<String>() {
+        page.evaluateJavascript(finder + "('" + code + "', " + sound + ")", new ValueCallback<String>() {
             @Override
             public void onReceiveValue(String value) {
                 if (over || mine != turn || value == null || value.equals("null")) return;
                 try {
                     JSONObject found = new JSONObject(new JSONArray("[" + value + "]").getString(0));
                     if (found.optBoolean("login")) next();
-                    else download(found.getString("url"), found.optString("by"));
+                    else if (found.optBoolean("gone")) fail(GONE);
+                    else download(found.getString("url"), found);
                 } catch (JSONException e) {
                     fail(BLOCKED);
                 }
@@ -144,7 +150,7 @@ class Reel {
 
     /** The reel's own page did not help. Instagram also makes a small page of it for other websites to show. */
     private void next() {
-        if (embed || code == null) {
+        if (embed || sound || code == null) {
             fail(BLOCKED);
             return;
         }
@@ -156,7 +162,7 @@ class Reel {
         return u.getProtocol().equals("https") && (u.getHost().endsWith(".cdninstagram.com") || u.getHost().endsWith(".fbcdn.net"));
     }
 
-    private void download(final String address, final String by) {
+    private void download(final String address, final JSONObject found) {
         turn++;
         closePage();
         new Thread() {
@@ -192,7 +198,7 @@ class Reel {
                     }
                     if (over) return;
                     over = true;
-                    listener.ready(by);
+                    listener.ready(found);
                 } catch (IOException e) {
                     android.util.Log.w("MobileReelStudio", e);
                     final String why = e.getMessage() != null && e.getMessage().contains("ENOSPC") ? "The phone is out of storage." : "The reel could not be downloaded. Check that the phone is online, then try again.";

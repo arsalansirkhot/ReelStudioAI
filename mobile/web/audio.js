@@ -3,10 +3,12 @@
 import * as MB from './vendor/mediabunny.min.mjs';
 import { registerMp3Encoder } from './vendor/mediabunny-mp3-encoder.min.mjs';
 
-/** The address of the reel in a text, in one fixed form, or null. Apps share links with more text and tracking around them. */
+/** The address of the reel, or of the page of a sound, in a text, in one fixed form, or null. Apps share links with more text and tracking around them. */
 export function reelLink(text) {
+  const sound = /instagram\.com\/reels?\/audio\/(\d{5,25})(?!\d)/i.exec(text || '');
+  if (sound) return `https://www.instagram.com/reels/audio/${sound[1]}/`;
   const m = /instagram\.com\/(?:(?!share\/)[\w.]+\/)?(share\/(?:reel\/|p\/)?|reels?\/|p\/|tv\/)([\w-]{5,})/i.exec(text || '');
-  if (!m || m[2].toLowerCase() === 'audio') return null;                   // /reels/audio/ is the page of a song
+  if (!m || m[2].toLowerCase() === 'audio') return null;
   return `https://www.instagram.com/${m[1].toLowerCase().replace('reels/', 'reel/')}${m[2]}/`;
 }
 /** A name that Windows and Android both take. */
@@ -87,6 +89,7 @@ export function audioScreen(phone, { busy, tick, toast, b64, home }) {
     $('auFound').hidden = $('auSet').hidden = $('auEnd').hidden = !s || !!savedAs;
     $('auFrom').hidden = !!savedAs; if (savedAs) $('auVideo').hidden = $('auLinkBox').hidden = $('auLinkNote').hidden = true;
     $('auSaved').hidden = $('auMore').hidden = !savedAs;
+    $('auPreview').hidden = !s?.preview || !!savedAs;
     if (savedAs) { $('auSavedName').textContent = `${savedAs}, ${long(s.duration)}`; $('auSavedIn').textContent = folder.name; $('auSavedPlace').textContent = folder.place || ''; $('auShare').hidden = !phone; return; }
     if (!s) return;
     $('auTitle').textContent = s.title; $('auName').value = s.name;
@@ -119,20 +122,22 @@ export function audioScreen(phone, { busy, tick, toast, b64, home }) {
   async function fetchReel() {
     const link = reelLink($('auLink').value);
     $('auLink').blur(); quiet(); got.link = null; savedAs = null; draw();
-    if (!link) return say('This is not the link of a reel. In Instagram, tap Share under the reel, then Copy link.');
+    if (!link) return say('This is not the link of a reel or of a sound. In Instagram, tap Share under the reel or on the page of the sound, then Copy link.');
     if (!phone?.reel) return say('Links work in the installed app.');
+    const sound = link.includes('/audio/');
     say(); $('auLink').value = link; draw();
     phone.awake(true);
     try {
       const answer = await new Promise((ok, no) => {
         waiting = { ok, no };
-        busy('Getting the reel…', () => { phone.reelStop(); no(new DOMException('', 'AbortError')); });
+        busy(sound ? 'Getting the sound…' : 'Getting the reel…', () => { phone.reelStop(); no(new DOMException('', 'AbortError')); });
         phone.reel(link);
       });
       const at = phone.reelAddress?.() || 'reel', r = await fetch(`${at}`, { cache: 'no-store' });
-      if (!r.ok) throw new Error('The reel could not be opened.');
-      const by = answer.by ? `Reel by ${answer.by}` : 'Reel';
-      const s = await take(new File([await r.blob()], 'reel.mp4'), 'link', 'Reel found', by);
+      if (!r.ok) throw new Error('The sound could not be opened.');
+      const name = answer.name || (sound ? 'Sound' : answer.by ? `Reel by ${answer.by}` : 'Reel');
+      const s = await take(new File([await r.blob()], 'reel.mp4'), 'link', sound ? 'Sound found' : 'Reel found', name);
+      if (s && answer.preview) { s.preview = true; draw(); }
       if (s && !s.picture && answer.picture) {
         const img = new Image(); img.alt = ''; img.src = `${at}&picture=1`;
         try { await img.decode(); s.picture = img; draw(); } catch { /* the note sign stays */ }
@@ -189,7 +194,7 @@ export function audioScreen(phone, { busy, tick, toast, b64, home }) {
   $('auPaste').onclick = async () => {
     if (!$('auLink').value.trim()) {
       try { $('auLink').value = (phone?.paste ? phone.paste() : await navigator.clipboard.readText()).trim(); } catch { /* not allowed: it can still be typed */ }
-      if (!$('auLink').value) { $('auLink').focus(); return say('Copy the link in Instagram first: tap Share under the reel, then Copy link.'); }
+      if (!$('auLink').value) { $('auLink').focus(); return say('Copy the link in Instagram first: tap Share under the reel or on the page of the sound, then Copy link.'); }
     }
     fetchReel();
   };
