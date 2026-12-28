@@ -9,6 +9,9 @@ export const wordsOf = (line) => line.split(/\s+/).filter(Boolean);
 export const wordKey = (script, line, k) => `${script.heard ? `#${line}` : script.lines[line]}|${k}`;
 const bare = (w) => w.replace(/^[^\p{L}\p{M}\p{N}]+|[^\p{L}\p{M}\p{N}]+$/gu, '');
 
+/** A word the way "small letters, no marks" shows it. */
+export const plainWord = (w) => bare(w).toLowerCase();
+
 /** Every spoken script word that is still in the edit: {text, key, from, to} in the edited video's seconds. */
 export function spoken(script, keep) {
   const out = [];
@@ -61,7 +64,7 @@ export function subtitlePlan(script, keep, { count, plain, times = {}, stops = [
   }
   return byHand(groups.map((g, i) => {
     const from = g.words[0].from, end = g.words[g.words.length - 1].to + 0.25, next = groups[i + 1]?.words[0].from ?? totalOf(keep);
-    const text = g.words.map((w) => (plain ? bare(w.text).toLowerCase() : w.text)).join(' ');
+    const text = g.words.map((w) => (plain ? plainWord(w.text) : w.text)).join(' ');
     return { id: nameOf(g.words[0], g.words[g.words.length - 1]), line: g.words[0].line, text, said: g.words.map((w) => [w.from, w.to]), from, to: Math.min(next - end < 0.6 ? next : end, stopAfter(stops, from)) };
   }), times, keep);
 }

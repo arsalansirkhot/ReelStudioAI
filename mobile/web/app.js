@@ -1,7 +1,7 @@
 import * as D from './dsp.js';
 import { drawBackdrop, filterAt, outputSize, place, ratioOf, turned, turning } from './frame.js';
 import { joinWords, lessons, readDesktop } from './words.js';
-import { FONTS, current, saidAt, drawText, punchPlan, shift, spoken, subtitlePlan, wordKey, wordsOf } from './text.js';
+import { FONTS, current, saidAt, drawText, plainWord, punchPlan, shift, spoken, subtitlePlan, wordKey, wordsOf } from './text.js';
 import { alike, retype, roman, skeleton } from './transcript.js';
 import { Picture } from './picture.js';
 import { Timeline } from './timeline.js';
@@ -940,7 +940,13 @@ function drawTaught(language) {
   }])));
 }
 
-let editing = null;                                                        // the line that is being corrected
+let editing = null, typed = null;                                          // the line that is being corrected, and what was typed for it
+/** Going on without "Save line" keeps what was typed. Only Cancel throws it away. An emptied line stays as it was. */
+function keepTyped() {
+  const line = editing, value = typed;
+  editing = typed = null;
+  if (line !== null && value?.trim() && S.script.heard) correct(line, value);
+}
 function drawHeard() {
   const { lines, takes, notes } = S.script, total = notes.filter((n) => n?.script).length;
   $('scriptNote').textContent = takes.length
@@ -950,33 +956,42 @@ function drawHeard() {
   const inOrder = V.clips ? takes.toSorted((a, b) => D.srcToOut(a.from, keep) - D.srcToOut(b.from, keep)) : takes;
   $('scriptList').replaceChildren(...inOrder.map((t) => {
     if (editing === t.line) return editRow(t);
-    const li = row(lines[t.line], clockText(D.srcToOut(t.from, keep)), ['Play', '', () => hear(t.from - 0.06, t.to + 0.1)], ['Edit', '', () => { editing = t.line; draw(); $('scriptList').querySelector('.edit input')?.focus(); }]);
+    const li = row(lines[t.line], clockText(D.srcToOut(t.from, keep)), ['Play', '', () => hear(t.from - 0.06, t.to + 0.1)], ['Edit', '', () => editLine(t.line)]);
+    const lost = t.words.filter(([, a, b]) => !keep.some(([x, y]) => (a + b) / 2 >= x && (a + b) / 2 < y)).length;
+    if (lost) li.querySelector('small').append(lost === t.words.length ? ', cut out of the video' : ', partly cut out of the video');
     const swapped = notes[t.line]?.swapped;
     if (swapped?.length) { const m = document.createElement('mark'); m.textContent = ` From your script. The app heard: ${swapped.join(', ')}`; li.querySelector('small').append(m); }
     return li;
   }));
 }
+function editLine(line) {
+  keepTyped();
+  editing = line; draw(); $('scriptList').querySelector('.edit input')?.focus();
+}
 function editRow(take) {
   const li = document.createElement('li'), input = document.createElement('input'), pair = document.createElement('div');
-  li.className = 'edit'; pair.className = 'pair'; input.value = S.script.lines[take.line]; input.setAttribute('aria-label', 'Correct this line'); input.enterKeyHint = 'done';
+  li.className = 'edit'; pair.className = 'pair'; input.value = typed ?? S.script.lines[take.line]; input.setAttribute('aria-label', 'Correct this line'); input.enterKeyHint = 'done';
   const button = (label, cls, fn) => { const b = document.createElement('button'); b.textContent = label; b.className = cls; b.addEventListener('click', fn); pair.append(b); };
-  const close = () => { input.blur(); editing = null; };
+  const close = () => { input.blur(); editing = typed = null; };
   const store = () => { const v = input.value; close(); correct(take.line, v); };
   button('Hear it', '', () => hear(take.from - 0.06, take.to + 0.1));
   button('Cancel', '', () => { close(); draw(); });
   button('Save line', 'go', store);
+  input.addEventListener('input', () => { typed = input.value; });
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter') store(); });
   li.append(input, pair);
   return li;
 }
+const shownAs = (line) => wordsOf(line).map(plainWord).filter(Boolean).join(' ');
 /** Puts the corrected text in a line. An empty line is taken out of the subtitles. */
 function correct(line, value) {
   const now = value.trim().replace(/\s+/g, ' ');
   if (now === S.script.lines[line]) return draw();
   const take = S.script.takes.find((t) => t.line === line), old = wordsOf(S.script.lines[line]);
-  const { words, changed } = now ? retype(take.words.map(([k, from, to]) => ({ text: old[k], from, to })), now) : { words: [], changed: [] };
+  const { words, changed } = now ? retype(take.words.map(([k, from, to]) => ({ text: old[k], from, to })), now, keep) : { words: [], changed: [] };
   const raws = S.script.notes[line]?.raws, taught = written() !== 'english' && raws ? teach(raws, now) : learn(changed);
-  if (taught.length) toast(`Learnt for next time: ${taught.map(([from, to]) => `${from} → ${to}`).slice(0, 4).join(', ')}${taught.length > 4 ? ` and ${taught.length - 4} more` : ''}.`);
+  if (now && S.subPlain && shownAs(now) === shownAs(old.join(' '))) toast('Saved. The video shows small letters without marks. To see them as you wrote them, open “How the subtitles look” and choose “As written”.');
+  else if (taught.length) toast(`Learnt for next time: ${taught.map(([from, to]) => `${from} → ${to}`).slice(0, 4).join(', ')}${taught.length > 4 ? ` and ${taught.length - 4} more` : ''}.`);
   change((s) => {
     const mine = s.script.takes.findIndex((t) => t.line === line), before = (key) => key.startsWith(`#${line}|`);
     const moved = new Map(words.map((w, k) => [wordKey(s.script, line, w.was), wordKey(s.script, line, k)]));
@@ -1020,7 +1035,7 @@ async function transcribe() {
       const start = D.srcToOut(a, edit), at = (t) => Math.min(b, Math.max(a, a + t - start));
       return [at(w.from), Math.max(at(w.to), at(w.from) + 0.02)];
     };
-    editing = null;
+    editing = typed = null;
     change((s) => {
       s.chosen = []; s.punchPlaces = {}; s.times = {}; s.subs = true;
       s.script = {
@@ -2033,6 +2048,7 @@ const steps = () => (V?.clips ? STEPS.flatMap((s) => (s[0] === 'subs' ? [s, ['br
 const TITLES = { ...Object.fromEntries(STEPS), broll: 'B-roll', shape: 'Shape of the video', export: 'Save video' };
 /** Opens a tool in place of the tool bar, or goes back to the bar when there is no name. */
 function openTab(name, bare) {
+  keepTyped();
   if (!name && !bare && V?.clips) name = 'clips';                           // a vlog always shows its clips when no other tool is open
   if (name === 'clips' && !V?.clips) name = null;
   const showed = trim;
@@ -2100,7 +2116,7 @@ function drawHome() {
 }
 /** Back to the projects. The open one stays ready, so going back into it takes no time. */
 function goHome() {
-  P.stop(); songStop(); P.show(true); keepNow();
+  P.stop(); songStop(); P.show(true); keepTyped(); keepNow();
   opened = naming = dropping = null; $('startMsg').textContent = ''; $('editor').hidden = true; $('start').hidden = false; drawHome();
 }
 function openProject(p) {
@@ -2133,9 +2149,10 @@ function open(f) {
   if (work.of.split('|').pop() !== String(f.size)) { opened = mine; $('startMsg').textContent = `This is not the video of “${mine.name}”. ${isNumber(work.name) ? '' : `That one is called ${work.name}. `}Tap the project to choose again.`; return; }
   load(f, { ...mine }, work);
 }
-$('play').onclick = () => { if (trim && !P.playing) return hear(trim.at > trim.clip.to - 0.2 ? trim.src : trim.at, trim.clip.to); if (P.playing || P.again) { P.stop(); P.show(true); } else P.start(); };
+$('play').onclick = () => { if (trim && !P.playing) return hear(trim.at > trim.clip.to - 0.2 ? trim.src : trim.at, trim.clip.to); if (P.playing || P.again) { P.stop(); P.show(true); } else { keepTyped(); P.start(); } };
 /** Undo and Redo: takes the last state from one list and puts the present one in the other. */
 async function goBack(from, to) {
+  keepTyped();
   const last = from[from.length - 1], sens = S.likeness;
   if (last.clean && !(await ensureClean(last.strength, last))) return;
   if (!(await ensureSong(last.music))) return;
@@ -2159,7 +2176,7 @@ $('pickOff').onclick = () => {
 };
 $('pickEdit').onclick = () => {
   const it = text.subs.find((x) => x.id === pick.id);
-  $('toast').hidden = true; openTab('subs'); editing = it.line; draw(); $('scriptList').querySelector('.edit input')?.focus();
+  $('toast').hidden = true; openTab('subs'); editLine(it.line);
 };
 $('cleanOn').onchange = async (e) => {
   const on = e.target.checked;
@@ -2329,7 +2346,7 @@ window.onLost = () => {
   if (p) $('startMsg').textContent = `The video of “${p.name}” could not be opened by itself. Choose the same video once, and your edits come back.`;
   if (p) { $('find').hidden = false; $('find').onclick = () => { $('find').hidden = true; opened = p; $('file').click(); }; }
 };
-window.onHide = () => { songStop(); soundOnly.hide(); if (P.playing) { P.stop(); P.show(true); } keepNow(); };       // also called by Android when the app is left
+window.onHide = () => { songStop(); soundOnly.hide(); if (P.playing) { P.stop(); P.show(true); } keepTyped(); keepNow(); };   // also called by Android when the app is left
 document.addEventListener('visibilitychange', () => { if (document.hidden) window.onHide(); });
 /** Android's Back button: true means the app dealt with it. */
 window.onBack = () => {

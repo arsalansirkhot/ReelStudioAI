@@ -164,8 +164,29 @@ export function spellFromScript(heard, script) {
   return out;
 }
 
-/** Puts a corrected line in place of a line. Words that stay keep their timing; new ones share the time in between. */
-export function retype(old, text) {
+/** The parts of from-to that are still in the video. */
+const partsIn = (keep, from, to) => keep.map(([a, b]) => [Math.max(a, from), Math.min(b, to)]).filter(([a, b]) => b > a).sort((x, y) => x[0] - y[0]);
+const lengthOf = (parts) => parts.reduce((s, [a, b]) => s + b - a, 0);
+/** Divides the parts over words by their length. A word lies in one part, never over a cut, or it would not be shown. */
+function shareOut(texts, parts) {
+  const all = texts.join('').length, total = lengthOf(parts);
+  let done = 0;
+  return texts.map((t) => {
+    const a = done, b = done += total * t.length / all;
+    let before = 0;
+    for (const [k, [x, y]] of parts.entries()) {
+      const end = before + y - x;
+      if ((a + b) / 2 < end || k === parts.length - 1) return { from: x + Math.max(a, before) - before, to: x + Math.min(b, end) - before };
+      before = end;
+    }
+  });
+}
+
+/**
+ * Puts a corrected line in place of a line. Words that stay keep their timing; new ones share the time in between.
+ * keep: what is left of the video. New words go there, and not into a pause or a repeat that was cut out.
+ */
+export function retype(old, text, keep = [[-Infinity, Infinity]]) {
   const next = wordsOf(text), n = old.length, m = next.length, L = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
   for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) L[i][j] = old[i].text === next[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
   const same = [];                                                         // [old word, new word] pairs that did not change
@@ -176,14 +197,14 @@ export function retype(old, text) {
     const gone = left.slice(i, a), fresh = next.slice(j, b);
     if (gone.length === fresh.length) gone.forEach((w, k) => { words.push({ ...w, text: fresh[k], was: i + k }); changed.push([w.text, fresh[k]]); });
     else if (fresh.length) {
-      const prev = words[words.length - 1], after = left[a], all = fresh.join('').length;
-      let from = gone[0]?.from ?? prev?.to ?? left[0].from, to = gone[gone.length - 1]?.to ?? after?.from ?? left[n - 1].to;
-      if (to - from < 0.1 * fresh.length) {                                // no gap here: share the time of a word next to it
-        if (prev) { from = prev.from + (to - prev.from) * prev.text.length / (prev.text.length + all); prev.to = from; }
-        else if (after) { to = after.from + (after.to - after.from) * all / (after.text.length + all); after.from = to; }
-      }
-      let at = from;
-      for (const t of fresh) { const len = (to - from) * t.length / all; words.push({ text: t, from: at, to: at + len, was: -1 }); at += len; }
+      const prev = words[words.length - 1], after = left[a];
+      const from = gone[0]?.from ?? prev?.to ?? left[0].from, to = gone[gone.length - 1]?.to ?? after?.from ?? left[n - 1].to;
+      const room = partsIn(keep, from, to), beside = prev && partsIn(keep, prev.from, Math.max(to, prev.to)), ahead = after && partsIn(keep, Math.min(from, after.from), after.to);
+      const add = (times) => fresh.forEach((t, k) => words.push({ text: t, ...times[k], was: -1 }));
+      if (lengthOf(room) >= 0.1 * fresh.length) add(shareOut(fresh, room));
+      else if (beside?.length) { const [own, ...times] = shareOut([prev.text, ...fresh], beside); Object.assign(prev, own); add(times); }   // no gap here: share the time of a word next to it
+      else if (ahead?.length) { const times = shareOut([...fresh, after.text], ahead); Object.assign(after, times.pop()); add(times); }
+      else add(shareOut(fresh, to > from ? [[from, to]] : [[from, from + 0.1 * fresh.length]]));   // all of it is cut out
     }
     if (a < n) words.push({ ...left[a], was: a });
     i = a + 1; j = b + 1;

@@ -98,6 +98,13 @@ console.log('cleaning ok');
   e = W.retype(old, 'kal hum sab gaon gaye'); assert.equal(txt(e.words), 'kal hum sab gaon gaye'); near(e.words[4].from, 0.9);
   assert.deepEqual(e.words.map((w) => w.was), [0, 1, -1, -1, 3]);
   e = W.retype(old, 'kal hum bhi gao gaye the'); assert.ok(e.words.every((w, k) => w.to > w.from && (!k || w.from >= e.words[k - 1].to - 1e-9)));
+  // New words never land in a part that was cut out, where they would not be shown
+  const keep = [[0, 0.62], [2, 3]], gap = [{ text: 'kal', from: 0, to: 0.3 }, { text: 'hum', from: 0.3, to: 0.6 }, { text: 'gele', from: 2.1, to: 2.4 }], lies = (w, k) => k.some(([a, b]) => w.from >= a - 1e-9 && w.to <= b + 1e-9 && w.to > w.from);
+  for (const t of ['kal hum sagle jan gele', 'kal hum sagle gele', 'sagle kal hum gele', 'kal hum gele sagle jan', 'kal amhi sagle ithe tithe gele', 'nava']) {
+    e = W.retype(gap, t, keep); assert.equal(txt(e.words), t);
+    assert.ok(e.words.every((w, k) => lies(w, keep) && (!k || w.from >= e.words[k - 1].to - 1e-9)), `${t}: ${JSON.stringify(e.words)}`);
+  }
+  e = W.retype(gap, 'kal hum sagle gele', [[10, 11]]); assert.equal(txt(e.words), 'kal hum sagle gele');   // the whole line is cut out
   assert.equal(W.splitLines(said('a b c d e f g h i j k l m n o p q r s t')).flat().length, 20);
   const db = new Float32Array(50 * 60).fill(-20); for (let k = 0; k < 12; k++) db.fill(-60, k * 250 + 200, k * 250 + 225);
   const ps = D.pieces(db, 60); assert.ok(ps.every(([a, b]) => b - a <= 20 && b > a) && ps[ps.length - 1][1] === 60);
