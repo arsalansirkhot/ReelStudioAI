@@ -2151,8 +2151,10 @@ function open(f) {
 }
 $('play').onclick = () => { if (trim && !P.playing) return hear(trim.at > trim.clip.to - 0.2 ? trim.src : trim.at, trim.clip.to); if (P.playing || P.again) { P.stop(); P.show(true); } else { keepTyped(); P.start(); } };
 /** Undo and Redo: takes the last state from one list and puts the present one in the other. */
-async function goBack(from, to) {
-  keepTyped();
+async function goBack(back) {
+  keepTyped();                                                             // first, because it makes a new undo step and empties Redo
+  const [from, to] = back ? [history, undone] : [undone, history];
+  if (!from.length) return draw();
   const last = from[from.length - 1], sens = S.likeness;
   if (last.clean && !(await ensureClean(last.strength, last))) return;
   if (!(await ensureSong(last.music))) return;
@@ -2161,8 +2163,8 @@ async function goBack(from, to) {
   sel = null; own = greying = false; refresh();
   if (S.likeness !== sens) lookForRepeats(); else if (tool === 'repeats' && repeats.length) showRepeat(turnOf);
 }
-$('undo').onclick = () => goBack(history, undone);
-$('redo').onclick = () => goBack(undone, history);
+$('undo').onclick = () => goBack(true);
+$('redo').onclick = () => goBack(false);
 $('tools').onclick = (e) => { const b = e.target.closest('button'); if (b) openTab(b.dataset.tab); };
 $('sheetDone').onclick = () => openTab(null);
 $('save').onclick = () => { P.stop(); unsteadied = false; openTab('export'); };
