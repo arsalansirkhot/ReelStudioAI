@@ -3,7 +3,7 @@ import * as MB from './vendor/mediabunny.min.mjs';
 import { RATE, toMono, zoomAt } from './dsp.js';
 import { drawText } from './text.js';
 import { steadied } from './steady.js';
-import { evenOut } from './music.js';
+import { SHAPE, evenOut } from './music.js';
 import { brightAt, drawHook, drawOutro, hookLength } from './hook.js';
 import { clipAt } from './vlog.js';
 import { drawBackdrop, filterAt, outputSize, place, turned, turning } from './frame.js';
@@ -68,6 +68,20 @@ export async function openSong(blob) {
       return evenOut(rate === RATE ? sides : await resample(sides, rate, Math.round(size / rate * RATE)));
     },
   };
+}
+
+/** How loud the whole song is over time, 0 to 1, to draw it. It opens the file on its own, so the song can be changed meanwhile. */
+export async function songShape(blob) {
+  const input = new MB.Input({ source: new MB.BlobSource(blob), formats: MB.ALL_FORMATS });
+  try {
+    const track = await input.getPrimaryAudioTrack(), out = new Float32Array(Math.ceil(await track.computeDuration() * SHAPE) + 1);
+    let top = 1e-3;
+    for await (const { buffer, timestamp } of new MB.AudioBufferSink(track).buffers()) {
+      const x = buffer.getChannelData(0), per = SHAPE / buffer.sampleRate;
+      for (let j = 0; j < x.length; j += 4) { const i = Math.floor(timestamp * SHAPE + j * per), v = Math.abs(x[j]); if (v > out[i]) { out[i] = v; if (v > top) top = v; } }
+    }
+    return out.map((v) => v / top);
+  } finally { input.dispose(); }
 }
 
 // Every frame comes as {timestamp, paint(g, x, y, w, h), close()}, whether the source is one video or the clips of a vlog.

@@ -34,6 +34,8 @@ A pinch (or the mouse wheel) on the preview zooms the video, and a drag beside t
 
 These follow the desktop app's Visual hook, Outro and Add audio pages. `web/hook.js` draws the opening and the end card, for the preview and the saved video alike. For the opening words, `web/cutout.js` cuts the person out of the first seconds in the background, and `drawPerson` in `export.js` puts them in front of the words. `web/music.js` mixes the music under the voice and makes the hook's two sounds itself; the desktop app's own shutter, which is not in this repository, can come with the private words file. The person picks a music folder once; Android then lets the app read that folder and nothing else, so no permission is needed.
 
+The song is a bar on the timeline. `S.music` holds which part of it is heard: `start` is a second of the song, `from` and `to` are seconds of the finished video (`to` is null for "until the video ends"). `songBar` in `app.js` turns this into the bar that is drawn and mixed, `songAfter` works out every drag. Tapped, the bar gets ends to trim it, and below it a strip with the whole song, whose frame chooses the part.
+
 ## Stabilising
 
 `web/steady.js` follows about 130 points from frame to frame, works out how the camera moved, and finds a smooth way through that movement that stays within the chosen crop. The whole video gets one fixed crop, the smallest that hides every edge. `steadied` draws a frame with its own correction, in the preview and in the saved video.

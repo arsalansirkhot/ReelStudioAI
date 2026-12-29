@@ -161,6 +161,9 @@ console.log('transcript ok');
     near(rms(bed, 10, 11.2) - rms(bed, 0.8, 2.4), 7, 0.8); assert.ok(Math.abs(bed[bed.length - 1]) < 0.001);           // and on the outro, with a soft end
   }
   assert.ok(Math.max(...only(M.mix(voice, 9, { sides: song(), level: 'soft', repeat: false }, null)[0]).slice(4.1 * R, 6 * R)) < 1e-6);   // not repeated
+  const part = only(M.mix(voice, 12, { sides: song(), level: 'soft', repeat: true, from: 2, to: 9 }, null)[0]), top = (x, y) => part.slice(x * R, y * R).reduce((m, v) => Math.max(m, Math.abs(v)), 0);   // trimmed: heard only in its part, with soft ends
+  assert.ok(top(0, 2) < 1e-6 && top(9.001, 12) < 1e-6 && top(2.5, 8) > 0.01 && Math.abs(part[2 * R + 5]) < 1e-3 && Math.abs(part[9 * R - 5]) < 1e-3);
+  assert.deepEqual(M.mix(voice, 12, { sides: song(), level: 'soft', repeat: true, from: 0, to: 12 }, null)[0], M.mix(voice, 12, { sides: song(), level: 'soft', repeat: true }, null)[0]);
   const plain = M.mix(voice, 9, null, null); assert.deepEqual(plain[0], voice); assert.equal(plain[0], plain[1]);
   const alone = M.mix(tone(5, 0), 5, { sides: song(), level: 'soft', repeat: true }, null)[0]; near(D.loudness(alone), -16, 1);
   M.useShutter(Buffer.from(new Int16Array([16384, -16384, 0, 8192]).buffer).toString('base64'));

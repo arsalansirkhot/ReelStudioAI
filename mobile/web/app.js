@@ -11,7 +11,7 @@ import { hookSound, useShutter } from './music.js';
 import { dropProject, keepCard, keepPart, keepWork, keptPart, keptWork, newProject, projects, trimParts } from './keep.js';
 import { LOUD, arrange, clipAt, insertAlone, nextFrom, onlyOf, placeOver, runsOf, shotsOf, speechIn, talkTime, talking, vlogSound, vlogSpans } from './vlog.js';
 import { audioScreen } from './audio.js';
-import { firstPicture, joinCopies, openVideo, openSong, readAudio, exportVideo, cutOut, drawPerson, cutOutPainter, measureShake, layOf, thumbnails, isHeavy, lightCopy, BufferTarget, StreamTarget } from './export.js';
+import { firstPicture, joinCopies, openVideo, openSong, readAudio, songShape, exportVideo, cutOut, drawPerson, cutOutPainter, measureShake, layOf, thumbnails, isHeavy, lightCopy, BufferTarget, StreamTarget } from './export.js';
 
 const $ = (id) => document.getElementById(id);
 const phone = window.Phone;                                                // the Android side; absent in a browser
@@ -65,7 +65,7 @@ const defaults = () => ({
   chosen: [], punchSize: 16, punchAt: { ...HOME.punch }, punchPlaces: {}, punchEach: false, times: {},
   hook: { style: 'none', speed: 1, sound: 'shutter', volume: 60, seconds: 2.5, line: 47, color: '#A9D3DF', edits: {}, own: '' },
   outro: { preset: 'follow', text1: '', text2: '', seconds: 1.5, size: 1, dark: false, ...remembered('outro'), on: false },
-  music: { id: null, name: '', duration: 0, level: 'balanced', start: 0, repeat: true },
+  music: { id: null, name: '', duration: 0, level: 'balanced', start: 0, from: 0, to: null, repeat: true },   // start: second of the song; from, to: seconds of the finished video, null for its end
   // Only in a vlog. clips: their order and which have talking; over: B-roll on top; alone: B-roll on its own (see vlog.js)
   clips: null, over: [], alone: [],
 });
@@ -319,7 +319,7 @@ function mixWorker() {
 /** Two times the same text here means the same sound. */
 const soundKey = () => JSON.stringify([V.url, S.clean && S.strength, keep, full(), S.music, !!song, hook && S.hook.sound !== 'none' ? [S.hook.sound, S.hook.volume, hookSoundAt(hook), shutterIn] : 0, V.clips && [alones, top]]);
 function soundtrack() {
-  const pcm = sound()?.pcm || V.raw, voice = V.clips ? vlogSound(pcm, V.raw, keep, alones, top) : D.cutAudio(pcm, keep), seconds = full(), music = S.music.id && song ? { level: S.music.level, repeat: S.music.repeat } : null;
+  const pcm = sound()?.pcm || V.raw, voice = V.clips ? vlogSound(pcm, V.raw, keep, alones, top) : D.cutAudio(pcm, keep), seconds = full(), music = S.music.id && song ? { level: S.music.level, repeat: S.music.repeat, from: songBar().from, to: songBar().to } : null;
   const effect = (hook && S.hook.sound !== 'none' ? { sides: hookSound(S.hook.sound), at: hookSoundAt(hook), volume: S.hook.volume / 100 } : null);
   return new Promise((ok, no) => { mixing.set(++mixId, { ok, no }); mixWorker().postMessage({ id: mixId, voice, seconds, music, hook: effect }, [voice.buffer]); });
 }
@@ -334,9 +334,9 @@ const WHOLE = ['pauses', 'repeats'];                                       // th
 let whole = null;
 /** Puts the timeline where the player is. */
 const here = () => { if (P.only && V.clips && !WHOLE.includes(tool)) return; if ((P.ended || V.clips) && !WHOLE.includes(tool)) line.at = P.pos; else line.center(P.src()); };
-const line = new Timeline($('line'), () => ({ lane: WHOLE.includes(tool) ? whole : keep, keep, plan, peaks: V && (sound()?.peaks || V.peaks), text, sel, pick, thumbs: V.thumbs, turn: S.turn, tail: outro && !WHOLE.includes(tool) ? outro.seconds : 0, hook: WHOLE.includes(tool) ? 0 : hookLength(hook), mono: S.mono, vlog: !!V?.clips && !WHOLE.includes(tool), ghost: carry?.id, mark: carry?.mark, top, alones, clips: V?.clips, song: S.music.id && !WHOLE.includes(tool) ? S.music.name : '' }), {
+const line = new Timeline($('line'), () => ({ lane: WHOLE.includes(tool) ? whole : keep, keep, plan, peaks: V && (sound()?.peaks || V.peaks), text, sel, pick, thumbs: V.thumbs, turn: S.turn, tail: outro && !WHOLE.includes(tool) ? outro.seconds : 0, hook: WHOLE.includes(tool) ? 0 : hookLength(hook), mono: S.mono, vlog: !!V?.clips && !WHOLE.includes(tool), ghost: carry?.id, mark: carry?.mark, top, alones, clips: V?.clips, song: WHOLE.includes(tool) ? null : songBar() }), {
   touch() { if (P.playing) { P.stop(); P.show(true); } if (trim) { trim = null; draw(); P.show(true); } },
-  song() { openTab('music'); },
+  part: (start) => moveSong('strip', start),
   tap: (src) => tool === 'repeats' && selectTalk(src),
   slide(src, at) {
     if (V.clips && !WHOLE.includes(tool)) { P.pos = Math.min(at, Math.max(0, full() - 0.02)); return P.show(true); }
@@ -351,16 +351,17 @@ const line = new Timeline($('line'), () => ({ lane: WHOLE.includes(tool) ? whole
   },
   pick: choosePick,
   text({ kind, id, part }, by, row) {
+    if (kind === 'song') return moveSong(part, by);
     if (kind === 'over' || kind === 'alone') return moveBroll({ kind, id, part }, by, row);
     moving ??= { before: structuredClone(S), list: listOf(kind) };
     S.times = { ...moving.before.times };
     for (const [k, [a, b]] of Object.entries(shift(moving.list, id, part, by, D.totalOf(keep)))) S.times[k] = [D.outToSrc(a, keep), D.outToSrc(b - 1e-3, keep) + 1e-3];
     planText(); shown = ''; showText(); line.draw(); drawPick();
   },
-  textDone() { hideEnds(); if (!moving) return; noteUndo(moving.before); moving = null; if (V.clips && !WHOLE.includes(tool)) P.pos = Math.min(line.at, Math.max(0, full() - 0.02)); refresh(); },
+  textDone() { if (songMove) return songMoved(); hideEnds(); if (!moving) return; noteUndo(moving.before); moving = null; if (V.clips && !WHOLE.includes(tool)) P.pos = Math.min(line.at, Math.max(0, full() - 0.02)); refresh(); },
 });
 let moving = null;
-const listOf = (kind) => (kind === 'sub' ? text.subs : kind === 'punch' ? text.punches : kind === 'over' ? top : alones);
+const listOf = (kind) => (kind === 'sub' ? text.subs : kind === 'punch' ? text.punches : kind === 'song' ? [songBar()].filter(Boolean) : kind === 'over' ? top : alones);
 
 /** Chooses a text on the timeline: it gets handles, and its own buttons take the place of the tools. */
 function choosePick(p) {
@@ -368,10 +369,10 @@ function choosePick(p) {
   const clip = p && ['over', 'alone'].includes(p.kind);
   if (!p) $('toast').hidden = true;
   if (clip) { if (tool !== 'clips') openTab('clips'); trim = null; } else if (p && tool && !(tool === 'punch' && p.kind === 'punch')) openTab(null, true);
-  if (p?.id !== pick?.id) sliding = null;
+  if (p?.id !== pick?.id) { sliding = null; slipping = false; }
   pick = p;
   if (!p && !tool && V.clips) openTab('clips'); else draw();
-  if (p && !clip && !remembered('movedText')) { remember('movedText', true); toast('Drag it to move it. Drag its white ends to change how long it stays.'); }
+  if (p?.kind === 'song') { if (!remembered('trimmedSong')) { remember('trimmedSong', true); toast('Drag the white ends to trim the song. The strip below is the whole song: drag its frame to choose the part you want.'); } } else if (p && !clip && !remembered('movedText')) { remember('movedText', true); toast('Drag it to move it. Drag its white ends to change how long it stays.'); }
 }
 function drawPick() {
   if (pick && V.clips && ['over', 'alone'].includes(pick.kind)) pick.kind = S.over.some((b) => b.id === pick.id) ? 'over' : 'alone';   // it was moved from one to the other
@@ -380,9 +381,13 @@ function drawPick() {
   const bar = pick && !tool, home = tool === 'clips' || (bar && !!V.clips);
   $('pickBar').hidden = !bar; $('tools').hidden = !home && (!!tool || !!bar);
   // The bars are equally high, so the timeline does not move away under the finger. The times go in the top line.
-  $('length').replaceChildren(...(bar ? [`${(it.to - it.from).toFixed(1)} s`, small(` from ${clockText(it.from)}`)] : [minutes(full()), small(` was ${minutes(recorded())}`)]));
+ const tune = bar && pick.kind === 'song', inSong = (t) => clockText(Math.min(t, S.music.duration));
+  $('length').replaceChildren(...(tune ? [`${(it.to - it.from).toFixed(1)} s`, small(` ${inSong(it.start)} to ${inSong(it.start + it.to - it.from)} of ${clockText(it.duration)}`)] : bar ? [`${(it.to - it.from).toFixed(1)} s`, small(` from ${clockText(it.from)}`)] : [minutes(full()), small(` was ${minutes(recorded())}`)]));
   if (!bar) return;
-  $('pickEdit').hidden = pick.kind !== 'sub' || !S.script.heard; $('pickOff').hidden = pick.kind === 'sub'; $('pickUsual').disabled = !S.times[it.id];
+  $('pickEdit').hidden = pick.kind !== 'sub' || !S.script.heard; $('pickOff').hidden = tune || pick.kind === 'sub'; $('pickUsual').hidden = tune;
+  for (const id of ['songFrom', 'songTo', 'songSlip', 'songMore']) $(id).hidden = !tune;
+  $('songSlip').setAttribute('aria-pressed', String(slipping)); $('songSlip').lastChild.textContent = slipping ? 'Slide done' : 'Slide inside';
+  $('pickUsual').disabled = !S.times[it.id];
 }
 /** Shapes the preview exactly like the saved video. */
 function layoutFrame() {
@@ -580,16 +585,68 @@ const readSong = async (id) => {
   if (!answer.ok) throw new Error('it is no longer in the folder');
   const blob = await answer.blob(), open = await openSong(blob);
   if (songFile) { songFile.open.close(); URL.revokeObjectURL(songFile.url); }
-  return (songFile = { id, open, url: URL.createObjectURL(blob) });
+  return (songFile = { id, open, blob, url: URL.createObjectURL(blob) });
 };
 /** Makes sure the sound for these music choices is there. */
 async function ensureSong({ id, start, name }) {
   const key = `${id}|${start}`;
   if (!id || song?.key === key) return true;
   P.stop(); songStop(); busy('Reading the song…');
-  try { const { open } = await readSong(id); const sides = await open.read(start, V.duration + 5); mixWorker().postMessage({ sides }, sides.map((x) => x.buffer)); song = { key }; return true; }
+  try { const { open } = await readSong(id); shapeOf(id); const sides = await open.read(start, V.duration + 5); mixWorker().postMessage({ sides }, sides.map((x) => x.buffer)); song = { key }; return true; }
   catch (e) { console.error(e); toast(`${name} could not be used: ${e.message}.`); return false; }
   finally { busy(); }
+}
+/** Works out what the song looks like, in the background. */
+const shapes = new Map();
+function shapeOf(id) {
+  if (shapes.has(id)) return;
+  shapes.set(id, null);
+  songShape(songFile.blob).then((shape) => { shapes.set(id, shape); if (V) line.draw(); }, (e) => { shapes.delete(id); console.error(e); });
+}
+/** The song's bar on the timeline: what is heard of it, in seconds of the finished video. */
+function songBar() {
+  const m = S.music, all = full();
+  if (!m.id) return null;
+  const from = Math.max(0, Math.min(m.from, all - 0.5)), to = Math.min(m.to ?? all, all, m.repeat || !m.duration ? all : from + m.duration - m.start);
+  return { id: 'song', from, to: Math.min(all, Math.max(from + 0.5, to)), text: m.name, start: m.start, duration: m.duration || all, shape: shapes.get(m.id) };
+}
+let songMove = null, slipping = false;                                     // slipping: dragging the bar moves the song inside it
+/** The song's choices after a drag. part: an end, the whole bar (move), or the song inside it (slip; strip gives its new start). */
+function songAfter(m, bar, part, by) {
+  const all = full(), len = bar.to - bar.from, near = 7 / line.pps, last = Math.max(0, bar.duration - 1), snap = (t) => (line.at === P.pos && Math.abs(t - P.pos) < near ? P.pos : t);
+  if (part === 'from') {
+    const least = -Math.min(bar.from, m.start), most = Math.max(least, Math.min(len - 0.5, last - m.start)), go = Math.max(least, Math.min(most, snap(bar.from + by) - bar.from));
+    return { ...m, from: bar.from + go, start: m.start + go };
+  }
+  if (part === 'to') {
+    const end = m.repeat ? all : Math.min(all, bar.from + bar.duration - m.start), to = Math.max(bar.from + 0.5, Math.min(end, snap(bar.to + by)));
+    return { ...m, from: bar.from, to: to > end - near ? null : to };
+  }
+  if (part === 'move') { const from = Math.max(0, Math.min(all - 0.5, snap(bar.from + by))); return { ...m, from, to: m.to === null ? null : from + m.to - bar.from }; }
+  return { ...m, start: Math.max(0, Math.min(Math.max(m.start, bar.duration - len), part === 'slip' ? m.start - by : by)) };   // the bar stays filled
+}
+function moveSong(part, by) {
+  songMove ??= { before: structuredClone(S), bar: songBar() };
+  S.music = songAfter(songMove.before.music, songMove.bar, part === 'move' && slipping ? 'slip' : part, by);
+  line.draw(); drawPick();
+}
+/** The end of a drag: one undo step, and the song is read again when it starts somewhere else. */
+async function songMoved() {
+  const { before } = songMove, next = S.music;
+  songMove = null; P.pos = Math.min(line.at, Math.max(0, full() - 0.02));
+  if (JSON.stringify(next) === JSON.stringify(before.music)) return refresh();
+  if (await ensureSong(next)) noteUndo(before); else S.music = before.music;
+  refresh();
+}
+/** Start here, End here: trims the song at the white line. */
+function songCut(part) {
+  P.stop();
+  const bar = songBar(), at = P.pos, by = at - bar[part];
+  if (part === 'from' ? at > bar.to - 0.5 : at < bar.from + 0.5) return toast(part === 'from' ? 'The song has already ended here. Move the white line into the song first.' : 'The song has not started here yet. Move the white line into the song first.');
+  moveSong(part, by);
+  const short = Math.abs(songBar()[part] - at) > 0.05;
+  songMoved();
+  if (short) toast(part === 'from' ? 'The song has nothing before this. Drag the bar to move it.' : 'The song is over before this. Repeat it, or choose an earlier part.');
 }
 function songStop() { if (!solo) return; solo.pause(); solo = null; drawSongs(); }
 /** Plays a song on its own, or stops it. */
@@ -626,7 +683,7 @@ function drawSongs() {
 }
 async function useSong({ id, name }) {
   if (S.music.id === id) return;
-  const next = { ...S.music, id, name: title(name), start: 0 };
+  const next = { ...S.music, id, name: title(name), start: 0, from: 0, to: null };
   if (!(await ensureSong(next))) return;
   next.duration = songFile.open.duration;
   change((s) => { s.music = next; }); $('panels').scrollTop = 0;
@@ -2285,7 +2342,7 @@ $('sheetDone').onclick = () => openTab(null);
 $('save').onclick = () => { P.stop(); unsteadied = false; openTab('export'); };
 $('full').onclick = () => document.body.classList.toggle('full');
 $('pickDone').onclick = () => choosePick(null);
-$('pickPlay').onclick = () => { const it = listOf(pick.kind).find((x) => x.id === pick.id); P.stop(); P.pos = Math.max(0, it.from - 0.3); P.start(Math.min(D.totalOf(keep), it.to + 0.3)); };
+$('pickPlay').onclick = () => { const it = listOf(pick.kind).find((x) => x.id === pick.id); P.stop(); if (pick.kind === 'song') { P.pos = it.from; return P.start(it.to); } P.pos = Math.max(0, it.from - 0.3); P.start(Math.min(D.totalOf(keep), it.to + 0.3)); };
 $('pickUsual').onclick = () => change((s) => { s.times = { ...s.times }; delete s.times[pick.id]; });
 $('pickOff').onclick = () => {
   const it = text.punches.find((x) => x.id === pick.id), gone = it.keys;
@@ -2391,7 +2448,12 @@ $('musicStart').onchange = async () => {
   if (await ensureSong({ ...S.music, start })) change((s) => { s.music.start = start; }); else drawEnds();
 };
 $('musicHear').onclick = () => songPlay(S.music.id, S.music.name, S.music.start);
-$('musicOff').onclick = () => { songStop(); change((s) => { s.music = { ...s.music, id: null, start: 0 }; }); };
+$('musicTrim').onclick = () => choosePick({ kind: 'song', id: 'song' });
+$('songFrom').onclick = () => songCut('from');
+$('songTo').onclick = () => songCut('to');
+$('songSlip').onclick = () => { slipping = !slipping; drawPick(); if (slipping) toast('Drag the bar to slide the song inside it. The bar stays where it is.'); };
+$('songMore').onclick = () => openTab('music');
+$('musicOff').onclick = () => { songStop(); change((s) => { s.music = { ...s.music, id: null, start: 0, from: 0, to: null }; }); };
 $('musicRepeat').onchange = (e) => change((s) => { s.music.repeat = e.target.checked; });
 $('musicFind').oninput = drawSongs;
 $('musicFolder').onclick = () => { if (!phone?.musicPick) return toast('Choosing a folder works in the Android app.'); const e = phone.musicPick(); if (e) toast(`The folder could not be chosen: ${e}`); };

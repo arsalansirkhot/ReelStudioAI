@@ -4,6 +4,7 @@
 import { FRAME, RATE, biquad, levels, loudness } from './dsp.js';
 
 export const LEVELS = { soft: 24, balanced: 20, louder: 16 };              // dB under the voice while someone speaks
+export const SHAPE = 50;                                                    // values per second of a song's drawing
 const LIFT = 7, ALONE = -16;                                               // dB more when nobody speaks; loudness without any voice
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
@@ -36,11 +37,11 @@ export function speaking(voice) {
   return out;
 }
 
-/** The music, n samples long: from its start, repeated or silent after its end, with a soft start and end. */
-function bed(sides, n, repeat) {
+/** The music in a sound of `all` samples, from sample `first` on and n long: repeated or silent after its end, with a soft start and end. */
+function bed(sides, all, first, n, repeat) {
   const length = sides[0].length, tail = Math.min(length, RATE / 2), up = Math.min(n, RATE * 0.3), down = Math.min(n, RATE * 0.7);
   return sides.map((x) => {
-    const out = new Float32Array(n);
+    const whole = new Float32Array(all), out = whole.subarray(first, first + n);
     for (let at = 0; at < n; at += length) {
       const part = x.subarray(0, n - at);
       out.set(part, at);
@@ -49,20 +50,21 @@ function bed(sides, n, repeat) {
     }
     for (let j = 0; j < up; j++) out[j] *= j / up;
     for (let j = 0; j < down; j++) out[n - 1 - j] *= j / down;
-    return out;
+    return whole;
   });
 }
 
 /**
- * Voice, music and hook sound together. seconds: how long the whole video is, with the outro. music: {sides, level, repeat}
- * or null; hook: {sides, at, volume} or null. Returns the left and right side; one and the same when there is neither.
+ * Voice, music and hook sound together. seconds: how long the whole video is, with the outro. music: {sides, level, repeat,
+ * from, to} or null, where from and to are seconds of the video (all of it when left out); hook: {sides, at, volume} or null. Returns the left and right side; one and the same when there is neither.
  */
 export function mix(voice, seconds, music, hook) {
   const n = Math.max(1, voice.length, Math.round(seconds * RATE)), full = new Float32Array(n);
   full.set(voice);
   let out = [full];
   if (music?.sides[0].length) {
-    const sides = bed(music.sides.length > 1 ? music.sides : [music.sides[0], music.sides[0]], n, music.repeat);
+    const first = clamp(Math.round((music.from || 0) * RATE), 0, n - 1), last = clamp(Math.round((music.to ?? n / RATE) * RATE), first + 1, n);
+    const sides = bed(music.sides.length > 1 ? music.sides : [music.sides[0], music.sides[0]], n, first, last - first, music.repeat);
     const middle = new Float32Array(n);
     for (let j = 0; j < n; j++) middle[j] = (sides[0][j] + sides[1][j]) / 2;
     const mine = loudness(middle), said = loudness(voice);
