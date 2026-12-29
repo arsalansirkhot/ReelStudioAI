@@ -1,5 +1,5 @@
 import * as D from './dsp.js';
-import { drawBackdrop, filterAt, outputSize, place, ratioOf, turned, turning } from './frame.js';
+import { drawBackdrop, filterAt, outputSize, place, ratioOf, turned, turning, zoomRange } from './frame.js';
 import { joinWords, lessons, readDesktop } from './words.js';
 import { FONTS, current, saidAt, drawText, plainWord, punchPlan, shift, spoken, subtitlePlan, wordKey, wordsOf } from './text.js';
 import { alike, retype, roman, skeleton } from './transcript.js';
@@ -60,7 +60,7 @@ const defaults = () => ({
   clean: false, strength: 'natural', preset: 'Normal', ...D.CUT_PRESETS.Normal, offsetDb: -22,
   steady: { on: false, strength: 'balanced' },
   likeness: 0.7, accepted: [], kept: [], manual: [], zoomMode: 'other', flips: [], zoomStyle: 'slow', amount: 15, focus: 35, size: 1080, mono: [],
-  turn: 0, shape: 'original', fill: true, move: 50, script: { text: '', language: remembered('language') || 'kokni', into: remembered('into') || 'same', heard: false, lines: [], takes: [], notes: [] },
+  turn: 0, shape: 'original', fill: true, move: 50, views: {}, script: { text: '', language: remembered('language') || 'kokni', into: remembered('into') || 'same', heard: false, lines: [], takes: [], notes: [] },
   subs: true, subSize: 0, subCount: 4, subPlain: true, subHot: 'color', subHotColor: '#FFD84A', subAt: { ...HOME.sub },
   chosen: [], punchSize: 16, punchAt: { ...HOME.punch }, punchPlaces: {}, punchEach: false, times: {},
   hook: { style: 'none', speed: 1, sound: 'shutter', volume: 60, seconds: 2.5, line: 47, color: '#A9D3DF', edits: {}, own: '' },
@@ -189,7 +189,7 @@ function refresh() {
 
 // ---------------------------------------------------------------- playing the edit
 // The edited sound is the clock; the picture follows it over the cuts (see picture.js).
-const picture = new Picture([$('video'), $('video2')], () => { drawSteady(); drawBack(); showOver(); });
+const picture = new Picture([$('video'), $('video2')], () => { placePicture(); drawSteady(); drawBack(); showOver(); });
 const P = {
   pos: 0, playing: false, only: null, back: 0, node: null, ctx: null, until: null, original: false, backAt: 0, lineAt: 0,
   get parts() { return this.only || keep; },
@@ -277,8 +277,10 @@ const P = {
   /** src: a moment of the original to look at while sliding, which may be one that is cut. */
   show(exact, src) {
     if (this.ended && !exact) { if (picture.playing) picture.stop(); this.pair(false); } else if (exact) picture.still(src ?? peeked() ?? Math.min(this.looks(), V.duration - 0.03)); else this.pair(picture.follow(this.shots, this.pos));
+    placePicture();
     if (picture.front !== steadyOf) drawSteady();                          // the two copies of the video changed places
     const z = this.only || peeked() !== undefined || top.some((b) => this.pos >= b.from && this.pos < b.to) ? 1 : D.zoomAt(plan, this.pos, S.zoomStyle), pic = $('pic');
+    this.z = z;
     pic.style.transformOrigin = `50% ${S.focus}%`;
     pic.style.transform = z === 1 ? '' : `scale(${z})`;
     const t = performance.now();
@@ -386,27 +388,47 @@ function drawPick() {
 function layoutFrame() {
   const stage = $('stage'), r = ratioOf(view(), S.shape), w = Math.min(stage.clientWidth, stage.clientHeight * r);
   $('frame').style.width = `${w}px`; $('frame').style.height = `${w / r}px`;
-  const p = place(view(), S.shape, S.fill, S.move / 100);
-  for (const { style: v } of [$('video'), $('video2')]) {
-    const bw = p.w * w, bh = p.h * w / r, [vw, vh] = S.turn % 2 ? [bh, bw] : [bw, bh];
-    v.width = `${vw}px`; v.height = `${vh}px`;
-    v.left = `${p.x * w + (bw - vw) / 2}px`; v.top = `${p.y * w / r + (bh - vh) / 2}px`;
-    v.transform = S.turn ? `rotate(${S.turn * 90}deg)` : '';
-  }
-  const still = $('steady'), sharp = devicePixelRatio || 1;
-  still.hidden = !steady();
-  still.style.width = `${p.w * w}px`; still.style.height = `${p.h * w / r}px`; still.style.left = `${p.x * w}px`; still.style.top = `${p.y * w / r}px`;
-  still.width = Math.round(p.w * w * sharp); still.height = Math.round(p.h * w / r * sharp);
+  size = [w, w / r]; placePicture(true);
   drawSteady();
-  const bare = p.w < 0.999 || p.h < 0.999, c = $('back');
-  if (c.hidden === bare) c.hidden = !bare;
-  const o = $('text'), k = devicePixelRatio || 1;
+  const c = $('back'), o = $('text'), k = devicePixelRatio || 1;
   o.width = Math.round(w * k); o.height = Math.round(w / r * k); shown = '';
   showText();
   const over = $('over'), fine = Math.min(2, k);
   over.width = Math.round(w * fine); over.height = Math.round(w / r * fine); overlaid = ''; showOver();
   c.width = 270; c.height = Math.round(270 / r);
   drawBack();
+}
+
+/** The clip of a vlog that a player shows. Every clip can be placed on its own; a single video has one place. */
+let seenClip = null, size = [0, 0], placedAs = '';
+function seenNow() {
+  if (!V.clips) return null;
+  const v = picture.front;
+  const t = v.seeking ? v.shownAt : v.currentTime;                         // while it jumps, the last picture it reached still shows
+  if (t !== undefined || !V.clips.includes(seenClip)) seenClip = clipAt(V.clips, (t ?? v.currentTime) + 0.01);
+  return seenClip;
+}
+const viewKey = (clip) => clip?.id ?? 'all';
+/** Where the picture of this clip sits in the frame. The saved video works it out in the same way. */
+const placed = (clip) => place(view(), S.shape, S.fill, S.move / 100, S.views[viewKey(clip)]);
+/** Puts the picture in its place. fresh: also give the steadied picture the right number of pixels. */
+function placePicture(fresh) {
+  const clip = seenNow(), p = placed(clip), [w, h] = size, id = [viewKey(clip), p.x, p.y, p.w, p.h, w, h, S.turn].join(), other = viewKey(clip) !== placedAs.split(',')[0];
+  if (id === placedAs && !fresh) return;
+  placedAs = id;
+  for (const { style: v } of [$('video'), $('video2')]) {
+    const bw = p.w * w, bh = p.h * h, [vw, vh] = S.turn % 2 ? [bh, bw] : [bw, bh];
+    v.width = `${vw}px`; v.height = `${vh}px`;
+    v.left = `${p.x * w + (bw - vw) / 2}px`; v.top = `${p.y * h + (bh - vh) / 2}px`;
+    v.transform = S.turn ? `rotate(${S.turn * 90}deg)` : '';
+  }
+  const still = $('steady'), sharp = Math.min(devicePixelRatio || 1, Math.max(1, 2000 / Math.max(p.w * w, p.h * h)), 4000 / Math.max(p.w * w, p.h * h));
+  still.hidden = !steady();
+  still.style.width = `${p.w * w}px`; still.style.height = `${p.h * h}px`; still.style.left = `${p.x * w}px`; still.style.top = `${p.y * h}px`;
+  if ((fresh || other) && !still.hidden) { still.width = Math.round(p.w * w * sharp); still.height = Math.round(p.h * h * sharp); if (!fresh) drawSteady(); }
+  const bare = p.w < 0.999 || p.h < 0.999, c = $('back');
+  if (c.hidden === bare) { c.hidden = !bare; if (bare && !fresh) drawBack(); }
+  $('refit').hidden = !S.views[viewKey(clip)];
 }
 let shown = '', boxes = {};
 /** Draws the subtitles and punch words for this moment, only when they change. */
@@ -434,7 +456,7 @@ function drawSteady() {
   picturePainter(v)(g, 0, 0, c.width, c.height);
 }
 for (const v of [$('video'), $('video2')]) {
-  const shown = (_, { mediaTime }) => { v.shownAt = mediaTime; if (v === picture.front) drawSteady(); v.requestVideoFrameCallback(shown); };
+  const shown = (_, { mediaTime }) => { v.shownAt = mediaTime; if (v === picture.front && V) { placePicture(); drawSteady(); } v.requestVideoFrameCallback(shown); };
   v.requestVideoFrameCallback(shown);
 }
 
@@ -482,7 +504,7 @@ function showOver() {
   overlaid = opening || P.ended;
   if (P.ended) return drawOutro(g, w, h, P.pos - D.totalOf(keep), outro);
   if (!opening) return;
-  const v = picture.front, masks = V.masks?.key === cutKey() ? V.masks.list : [], z = D.zoomAt(plan, P.pos, S.zoomStyle), p = place(view(), S.shape, S.fill, S.move / 100), t = v.shownAt ?? v.currentTime, box = [p.x * w, p.y * h, p.w * w, p.h * h];
+  const v = picture.front, masks = V.masks?.key === cutKey() ? V.masks.list : [], z = D.zoomAt(plan, P.pos, S.zoomStyle), p = placed(seenNow()), t = v.shownAt ?? v.currentTime, box = [p.x * w, p.y * h, p.w * w, p.h * h];
   drawHook(g, w, h, P.pos, hook, masks.length && v.readyState >= 2
     ? () => drawPerson(g, w, h, masks, t, { z, x: w * (1 - z) * 0.5, y: h * (1 - z) * S.focus / 100 }, filter, (q) => picturePainter(v)(q, ...box), (q, c) => cutOutPainter(c, steady(), t, S.turn)(q, ...box)) : null);
 }
@@ -610,7 +632,100 @@ async function useSong({ id, name }) {
   change((s) => { s.music = next; }); $('panels').scrollTop = 0;
 }
 
-let drag = null, justDragged = false;
+// ---- moving things on the picture: a text with one finger; the video itself with one finger beside the texts, or with two
+let drag = null, justDragged = false, hand = null;
+const fingers = new Map();
+/** Where the fingers are: their middle as parts of the frame, before the sentence zoom enlarges the picture, and how far apart they are. */
+function gripOf(points) {
+  const r = $('frame').getBoundingClientRect(), n = points.length, x = points.reduce((s, p) => s + p.x, 0) / n, y = points.reduce((s, p) => s + p.y, 0) / n, z = P.z || 1, focus = S.focus / 100;
+  return { x: ((x - r.left) / r.width - 0.5) / z + 0.5, y: ((y - r.top) / r.height - focus) / z + focus, far: n > 1 ? Math.max(20, Math.hypot(points[0].x - points[1].x, points[0].y - points[1].y)) : 0 };
+}
+/** Holds the picture as it is now; moves are counted from here. */
+function holdVideo() { Object.assign(hand, { grip: gripOf([...fingers.values()]), at: placed(hand.clip), z: S.views[viewKey(hand.clip)]?.z ?? 1 }); }
+/** The first real move: the video stops, and the clip that is seen is the one that moves. */
+function takeHold() {
+  if (P.playing) { P.stop(); P.show(true); }
+  hand.moved = justDragged = true;
+  hand.clip = V.clips && clipAt(V.clips, (picture.wanted ?? picture.front.currentTime) + 0.01);
+}
+/** Places the picture so that the point that was at from is now at to, times as large as it was when held. */
+function putPicture(from, to, times) {
+  const { clip, at, z: z0 } = hand, key = viewKey(clip), [least, most] = zoomRange(view(), S.shape, S.fill), part = (v) => Math.min(1, Math.max(0, v));
+  let z = Math.min(most, Math.max(least, z0 * times));
+  if (times !== 1 && Math.abs(z - 1) < 0.03) z = 1;                         // the usual size is easy to find again
+  const was = S.views[key], k = z / z0, w = at.w * k, h = at.h * k;
+  const share = (a, b, start, long, size, old) => {
+    if (Math.abs(1 - size) < 1e-3) return old;                             // it fits exactly, so there is nothing to move
+    const v = part((b - (a - start) / long * size) / (1 - size));
+    return size < 1 && Math.abs(v - 0.5) * (1 - size) < 0.015 ? 0.5 : v;   // a smaller picture stops in the middle
+  };
+  const usual = S.fill ? S.move / 100 : 0.5, own = { z, x: share(from.x, to.x, at.x, at.w, w, was?.x ?? usual), y: share(from.y, to.y, at.y, at.h, h, was?.y ?? usual) };
+  if (z === (was?.z ?? 1) && own.x === (was?.x ?? usual) && own.y === (was?.y ?? usual)) return false;
+  if (!hand.noted) { hand.noted = true; noteUndo(structuredClone(S)); }
+  S.views = { ...S.views, [key]: own };
+  if (z === 1 && own.x === usual && own.y === usual) delete S.views[key];
+  placePicture(); showOver();
+  return true;
+}
+function setDown() { const { noted } = hand; hand = null; if (noted) refresh(); }
+function moveVideo() {
+  const now = gripOf([...fingers.values()]);
+  if (!hand.moved) {
+    if (fingers.size < 2 && Math.hypot(...['x', 'y'].map((k) => [...fingers.values()][0][k] - hand.first[k])) < 8) return;   // still a tap
+    takeHold(); return holdVideo();
+  }
+  const { grip } = hand;
+  if (!putPicture(grip, now, grip.far ? now.far / grip.far : 1) && !hand.noted && !hand.told && fingers.size < 2) {
+    const p = hand.at;
+    if (Math.abs(p.w - 1) < 1e-3 && Math.abs(p.h - 1) < 1e-3) { hand.told = true; toast(matchMedia('(pointer: fine)').matches ? 'Scroll on the video to zoom in first. Then drag it to move it.' : 'Pinch with two fingers to zoom in first. Then drag the video to move it.'); }
+  }
+}
+let wheelEnd = 0;
+/** The wheel, or two fingers on a touchpad, for a computer without a touch screen. */
+function wheelVideo(e) {
+  e.preventDefault();
+  if (!V || P.ended || drag || fingers.size) return;
+  const point = { x: e.clientX, y: e.clientY };
+  if (!hand) { hand = {}; const was = justDragged; takeHold(); justDragged = was; }
+  const at = gripOf([point]);
+  Object.assign(hand, { at: placed(hand.clip), z: S.views[viewKey(hand.clip)]?.z ?? 1 });
+  putPicture(at, at, Math.exp(-e.deltaY * (e.deltaMode ? 30 : 1) * (e.ctrlKey ? 0.01 : 0.0015)));
+  clearTimeout(wheelEnd); wheelEnd = setTimeout(wheelDone, 400);
+}
+function wheelDone() { clearTimeout(wheelEnd); wheelEnd = 0; if (hand) setDown(); }
+function fingerDown(e) {
+  if (e.button > 0) return;
+  if (wheelEnd) wheelDone();
+  if (e.isPrimary) { fingers.clear(); if (hand) setDown(); }                 // a finger whose end was never told
+  if (!V || P.ended || fingers.size > 1) return;
+  const point = { x: e.clientX, y: e.clientY };
+  if (!fingers.size) {
+    startDrag(e);
+    if (drag) { Object.assign(drag, { id: e.pointerId, first: point }); fingers.set(e.pointerId, point); return; }
+    hand = { first: point };
+  } else if (drag) {
+    if (drag.far) return;                                                  // a text is on its way: the second finger changes nothing
+    S = drag.before; drag = null; planText(); shown = ''; showText();       // both fingers go to the video, also when one began on a text
+    hand = {};
+  }
+  $('text').setPointerCapture(e.pointerId);
+  fingers.set(e.pointerId, point);
+  if (fingers.size > 1) { if (!hand.moved) takeHold(); holdVideo(); }
+}
+function fingerMove(e) {
+  if (!fingers.has(e.pointerId)) return;
+  const point = { x: e.clientX, y: e.clientY };
+  fingers.set(e.pointerId, point);
+  if (drag) { if (Math.hypot(point.x - drag.first.x, point.y - drag.first.y) > 10) drag.far = true; return moveDrag(e); }
+  if (hand) moveVideo();
+}
+function fingerUp(e) {
+  if (!fingers.delete(e.pointerId)) return;
+  if (drag) return endDrag();
+  if (!hand) return;
+  if (fingers.size) holdVideo(); else setDown();                                  // the finger that stays goes on moving it
+}
+
 function startDrag(e) {
   justDragged = false;
   const c = $('text'), r = c.getBoundingClientRect(), k = c.width / r.width, x = (e.clientX - r.left) * k, y = (e.clientY - r.top) * k, slack = 14 * k;
@@ -840,7 +955,7 @@ function draw() {
     })])));
 
   drawMono();
-  choose('ratio', S.shape); choose('fill', S.fill ? 1 : 0); $('move').value = S.move;
+  choose('ratio', S.shape); choose('fill', S.fill ? 1 : 0); $('move').value = 100 * (S.views[viewKey(seenNow())]?.[moveSide()] ?? S.move / 100);
   $('fitting').hidden = S.shape === 'original'; $('moveRow').hidden = !S.fill;
   drawBroll(); drawShelf(); drawScript(); drawTextTabs(); drawEnds();
 
@@ -1980,7 +2095,7 @@ function showEnds(src, len, part) {
 function seekOther() { const v = picture.back; if (!v.seeking && Math.abs(v.currentTime - ends.other) > 0.01) v.currentTime = ends.other; }
 function paintEnd(v) {
   if (v.readyState < 2) return;
-  const c = $('ends').querySelectorAll('canvas')[v === picture.front ? ends.moves : 1 - ends.moves], w = c.width, h = c.height, p = place(view(), S.shape, S.fill, S.move / 100), g = c.getContext('2d');
+  const c = $('ends').querySelectorAll('canvas')[v === picture.front ? ends.moves : 1 - ends.moves], w = c.width, h = c.height, p = placed(V.clips && clipAt(V.clips, v.currentTime + 0.01)), g = c.getContext('2d');
   g.fillStyle = '#000'; g.fillRect(0, 0, w, h); picturePainter(v)(g, p.x * w, p.y * h, p.w * w, p.h * h);
 }
 for (const v of [$('video'), $('video2')]) v.addEventListener('seeked', () => { if (!ends) return; paintEnd(v); if (v === picture.back) seekOther(); });
@@ -2015,7 +2130,7 @@ async function save() {
       }), { chunked: true, chunkSize: 4 << 20 });
     } else target = new BufferTarget();
     await exportVideo({
-      src: V, sound: await soundtrack(), hook, outro, masks: V.masks?.list, steady: steady(), mono: S.mono, keep: shots, plan, zoomStyle: S.zoomStyle, focusY: S.focus / 100, covered: top, short: S.size, shape: S.shape, fill: S.fill, move: S.move / 100, turn: S.turn, text, target, signal: stop.signal,
+      src: V, sound: await soundtrack(), hook, outro, masks: V.masks?.list, steady: steady(), mono: S.mono, keep: shots, plan, zoomStyle: S.zoomStyle, focusY: S.focus / 100, covered: top, short: S.size, shape: S.shape, fill: S.fill, move: S.move / 100, views: S.views, turn: S.turn, text, target, signal: stop.signal,
       onProgress: (p) => {
         const left = (performance.now() - started) / p * (1 - p) / 1000;
         $('busyMsg').textContent = `Saving your video… ${Math.round(p * 100)}%${p > 0.05 ? `, about ${left < 60 ? `${Math.ceil(left)} s` : `${Math.ceil(left / 60)} min`} left` : ''}`;
@@ -2299,17 +2414,22 @@ onChoice('subPlain', (v) => change((s) => { s.subPlain = v === '1'; }));
 onChoice('punchEach', (v) => change((s) => { s.punchEach = v === '1'; }));
 $('resetPlaces').onclick = () => change((s) => { s.subAt = { ...HOME.sub }; s.punchAt = { ...HOME.punch }; s.punchPlaces = {}; });
 $('text').onclick = () => { if (!justDragged) $('play').click(); };
-$('text').onpointerdown = startDrag; $('text').onpointermove = moveDrag;
-$('text').onpointerup = $('text').onpointercancel = endDrag;
+$('text').onpointerdown = fingerDown; $('text').onpointermove = fingerMove;
+$('text').onpointerup = $('text').onpointercancel = fingerUp;
+$('text').addEventListener('wheel', wheelVideo, { passive: false });
+$('refit').onclick = () => change((s) => { s.views = { ...s.views }; delete s.views[viewKey(seenNow())]; });
 $('rotate').onclick = () => change((s) => {
   const usual = s.subSize === usualSize(view());
   s.turn = (s.turn + 1) % 4;
+  s.views = Object.fromEntries(Object.entries(s.views).map(([k, v]) => [k, { z: v.z, x: 1 - v.y, y: v.x }]));   // the same part stays in view
   if (usual) s.subSize = usualSize(turned(V, s.turn));
 });
 $('shape').onclick = () => openTab('shape');
 onChoice('ratio', (v) => change((s) => { s.shape = v; }));
-onChoice('fill', (v) => change((s) => { s.fill = v === '1'; }));
-onSlide('move', (s, v) => { s.move = v; });
+onChoice('fill', (v) => change((s) => { if (s.fill !== (v === '1')) s.views = {}; s.fill = v === '1'; }));
+/** The side on which the picture has room to move. */
+const moveSide = () => (view().width / view().height > ratioOf(view(), S.shape) ? 'x' : 'y');
+onSlide('move', (s, v) => { const k = viewKey(seenNow()); if (s.views[k]) s.views = { ...s.views, [k]: { ...s.views[k], [moveSide()]: v / 100 } }; else s.move = v; });
 onChoice('into', (v) => { remember('into', v); change((s) => { s.script.into = v; }); });
 onChoice('language', (v) => { remember('language', v); change((s) => { s.script.language = v; }); });
 let typing;

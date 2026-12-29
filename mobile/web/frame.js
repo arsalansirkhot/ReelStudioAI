@@ -16,8 +16,20 @@ export const filterAt = (mono, t, bright = 1) => [mono.some(([a, b]) => t >= a &
 
 export const ratioOf = (src, shape) => SHAPES[shape] || src.width / src.height;
 
-/** Picture position as parts of the frame: {x, y, w, h}. move (0 to 1) picks which side of the extra picture shows. */
-export function place(src, shape, fill, move) {
+/** How far the picture can be pinched: from where all of it shows to five times the size that fills the frame. */
+export function zoomRange(src, shape, fill) {
+  const k = src.width / src.height / ratioOf(src, shape), most = Math.max(k, 1 / k);
+  return fill ? [1 / most, 5] : [1, 5 * most];
+}
+/**
+ * Picture position as parts of the frame: {x, y, w, h}. move (0 to 1) picks which side of the extra picture shows.
+ * own: {z, x, y}, set with the fingers: z times as large, and x and y (0 to 1) share out the room that is over or missing.
+ */
+export function place(src, shape, fill, move, own) {
+  if (own) {
+    const { w, h } = place(src, shape, fill, move), [least, most] = zoomRange(src, shape, fill), z = Math.min(most, Math.max(least, own.z));
+    return { x: (1 - w * z) * own.x, y: (1 - h * z) * own.y, w: w * z, h: h * z };
+  }
   const k = src.width / src.height / ratioOf(src, shape);                  // over 1: the picture is wider than the frame
   if (fill) {
     const w = Math.max(1, k), h = Math.max(1, 1 / k);

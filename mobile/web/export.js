@@ -297,11 +297,10 @@ export function drawPerson(ctx, w, h, masks, t, zoom, filter, draw, only) {
 /** The cut-out was made from the picture as recorded, so it is steadied in the same way. c is already turned. */
 export const cutOutPainter = (c, steady, t, turn) => turning(steadied(turning((g, ...r) => g.drawImage(c, ...r), (4 - turn) % 4), steady, t), turn);
 
-/** keep: the parts to show, in their order. covered: moments where B-roll lies on top, which the zoom leaves alone. */
-export async function exportVideo({ src, sound, hook, outro, masks, steady, mono, keep, covered = [], plan, zoomStyle, focusY, short, shape, fill, move, turn, text, target, signal, onProgress }) {
+/** views: how the picture was placed with the fingers, for each clip (see place). keep: the parts to show, in their order. covered: moments where B-roll lies on top, which the zoom leaves alone. */
+export async function exportVideo({ src, sound, hook, outro, masks, steady, mono, keep, covered = [], plan, zoomStyle, focusY, short, shape, fill, move, views = {}, turn, text, target, signal, onProgress }) {
   const { fps } = src, view = turned(src, turn);
-  const [w, h] = outputSize(view, short, shape, fill), at = place(view, shape, fill, move);
-  const bare = at.w < 0.999 || at.h < 0.999;                               // the picture does not cover the frame
+  const [w, h] = outputSize(view, short, shape, fill);
   const bitrate = Math.round(Math.min(50e6, Math.max(3e6, w * h * fps * 0.19)));
   if (!(await MB.canEncodeVideo('avc', { width: w, height: h, bitrate }))) throw new Error('This phone cannot save at this size. Choose 720p.');
   if (!(await MB.canEncodeAudio('aac', { numberOfChannels: 2, sampleRate: RATE, bitrate: 192000 }))) {
@@ -336,8 +335,8 @@ export async function exportVideo({ src, sound, hook, outro, masks, steady, mono
         const z = covered.some((c) => t >= c.from && t < c.to) ? 1 : zoomAt(plan, t, zoomStyle), zoom = { z, x: w * (1 - z) * 0.5, y: h * (1 - z) * focusY }, filter = filterAt(mono, times[n], brightAt(hook, t)) || 'none';
         ctx.setTransform(z, 0, 0, z, zoom.x, zoom.y);
         ctx.filter = filter;
-        const paint = turning(steadied(frame.paint, steady, frame.timestamp), turn), box = [at.x * w, at.y * h, at.w * w, at.h * h];
-        if (bare) drawBackdrop(ctx, w, h, paint, view);
+        const paint = turning(steadied(frame.paint, steady, frame.timestamp), turn), at = place(view, shape, fill, move, views[src.clips ? clipAt(src.clips, times[n]).id : 'all']), box = [at.x * w, at.y * h, at.w * w, at.h * h];
+        if (at.w < 0.999 || at.h < 0.999) drawBackdrop(ctx, w, h, paint, view);
         paint(ctx, ...box);
         ctx.setTransform(1, 0, 0, 1, 0, 0);                                // the text stays still while the picture zooms
         ctx.filter = 'none';

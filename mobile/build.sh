@@ -31,6 +31,7 @@ done
 node tests/dsp.test.mjs
 node tests/vlog.test.mjs
 node tests/audio.test.mjs
+node tests/frame.test.mjs
 cp -r web/. build/assets/web/
 # The speech engine and what it needs from other libraries
 unzip -qo libs/sherpa-onnx.aar classes.jar 'jni/arm64-v8a/*' -d build/aar
