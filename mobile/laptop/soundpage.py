@@ -33,8 +33,8 @@ def choose(about):
 
 
 def fetch(web, url, to, tell=False):
-    r = web.get(url, stream=True, timeout=30, allow_redirects=False)
-    if r.status_code != 200:
+    r = web.get(url, stream=True, timeout=30)
+    if r.status_code != 200 or not ours(r.url):
         raise ValueError(f"answer {r.status_code}")
     size, done = int(r.headers.get("content-length") or 0), 0
     with open(to, "wb") as f:

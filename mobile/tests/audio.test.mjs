@@ -46,7 +46,7 @@ assert.equal(q.how.headers['X-CSRFToken'], 'cs'); assert.equal(q.how.body.get('l
 assert.deepEqual(r, { url: cdn('short'), name: 'Allo allo - Squad vibes', preview: true });   // never the whole song
 assert.deepEqual((await askFor(true, music({ original_sound_info: null, music_info: null })))[0], { gone: true });
 assert.deepEqual((await askFor(true, {}))[0], { login: true });
-[r, q] = await askFor(false, { data: { xig_polaris_media: { if_not_gated_logged_out: { user: { username: 'instagram' }, video_versions: [{ url: cdn('v') }] } } } });
-assert.deepEqual(r, { url: cdn('v'), by: 'instagram' });
+[r, q] = await askFor(false, { data: { xig_polaris_media: { if_not_gated_logged_out: { user: { username: 'instagram' }, video_versions: [{ url: cdn('v') }, { url: cdn('v') }, { url: cdn('v2') }] } } } });
+assert.deepEqual(r, { url: cdn('v'), more: [cdn('v2')], by: 'instagram' });
 assert.equal(JSON.parse(q.how.body.get('variables')).media_id, '2913440072144448240');
 console.log('audio: ok');

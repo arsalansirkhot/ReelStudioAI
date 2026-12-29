@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.Base64;
 import android.webkit.CookieManager;
 import android.webkit.ValueCallback;
 import android.webkit.WebSettings;
@@ -28,7 +29,7 @@ import org.json.JSONObject;
 /**
  * Gets the video of a public Instagram reel, or the sound of a public page of a sound, and is the only part of the app that uses the internet. It opens the reel's
  * public page in a hidden page of its own, which knows nothing of the app, reads there where the video is
- * (web/reelfind.js) and downloads it. Nobody is logged in, and nothing is sent but the link.
+ * (web/reelfind.js) and downloads it (web/reelget.js). Nobody is logged in, and nothing is sent but the link.
  */
 class Reel {
     interface Listener {
@@ -44,6 +45,7 @@ class Reel {
     private static final String BLOCKED = "Instagram did not give this reel. It may be private or removed, or Instagram is blocking downloads right now. Try again later, or save the video and use “From a video”.";
     private static final String GONE = "Instagram does not give this sound. It may have been removed.";
     private static final String OFFLINE = "Instagram could not be reached. Check that the phone is online, then try again.";
+    private static final String FAILED = "The sound was found, but it could not be downloaded. Try again, and if it stays, send a picture of this.", FULL = "The phone is out of storage.";
     private static final int LOOK_EVERY = 500, LOOKS = 36;
     private static final long MOST = 1L << 30;
 
@@ -51,12 +53,14 @@ class Reel {
     private final Activity activity;
     private final File to;
     private final Listener listener;
-    private final String finder;
+    private final String finder, getter;
     private WebView page;
     private String agent, code;
     /** Counts pages, so that a late answer of an earlier page is not taken for the present one. */
     private int turn;
     private boolean embed;
+    /** The page is downloading, and must not go anywhere else. */
+    private boolean getting;
     /** The link is of the page of a sound, not of a reel. */
     private boolean sound;
     private volatile boolean over;
@@ -65,11 +69,16 @@ class Reel {
         this.activity = activity;
         this.to = to;
         this.listener = listener;
-        try (InputStream from = activity.getAssets().open("web/reelfind.js")) {
+        finder = script("reelfind.js");
+        getter = script("reelget.js");
+    }
+
+    private String script(String name) throws IOException {
+        try (InputStream from = activity.getAssets().open("web/" + name)) {
             ByteArrayOutputStream text = new ByteArrayOutputStream();
             byte[] buf = new byte[1 << 13];
             for (int n; (n = from.read(buf)) > 0; ) text.write(buf, 0, n);
-            finder = text.toString("UTF-8");
+            return text.toString("UTF-8");
         }
     }
 
@@ -93,12 +102,13 @@ class Reel {
             public boolean shouldOverrideUrlLoading(WebView view, String url) {
                 Uri u = Uri.parse(url);
                 String host = String.valueOf(u.getHost());
-                return !"https".equals(u.getScheme()) || !(host.equals("instagram.com") || host.endsWith(".instagram.com"));
+                return getting || !"https".equals(u.getScheme()) || !(host.equals("instagram.com") || host.endsWith(".instagram.com"));
             }
 
             @Override
             @SuppressWarnings("deprecation")
             public void onReceivedError(WebView view, int error, String text, String url) {   // only for the page itself
+                if (getting) return;
                 if (error == ERROR_HOST_LOOKUP || error == ERROR_CONNECT || error == ERROR_TIMEOUT || error == ERROR_IO) fail(OFFLINE);
             }
         });
@@ -140,7 +150,7 @@ class Reel {
                     JSONObject found = new JSONObject(new JSONArray("[" + value + "]").getString(0));
                     if (found.optBoolean("login")) next();
                     else if (found.optBoolean("gone")) fail(GONE);
-                    else download(found.getString("url"), found);
+                    else download(found);
                 } catch (JSONException e) {
                     fail(BLOCKED);
                 }
@@ -162,55 +172,169 @@ class Reel {
         return u.getProtocol().equals("https") && (u.getHost().endsWith(".cdninstagram.com") || u.getHost().endsWith(".fbcdn.net"));
     }
 
-    private void download(final String address, final JSONObject found) {
+    /** First with the hidden page, which has just reached Instagram, and if that fails with a plain download. */
+    private void download(final JSONObject found) throws JSONException {
+        final int mine = ++turn;
+        getting = true;
+        final JSONArray urls = new JSONArray();
+        addAddress(urls, found.getString("url"));
+        JSONArray more = found.optJSONArray("more");
+        for (int i = 0; more != null && i < more.length() && urls.length() < 4; i++) addAddress(urls, more.getString(i));
+        if (urls.length() == 0) {
+            fail(FAILED + " (unknown address)");
+            return;
+        }
+        final OutputStream out;
+        try {
+            out = new FileOutputStream(to);
+        } catch (IOException e) {
+            fail(FAILED + " (" + e.getMessage() + ")");
+            return;
+        }
+        pull(mine, urls, found, out, 0, 0);
+    }
+
+    private static void addAddress(JSONArray urls, String address) {
+        try {
+            if (ours(new URL(address))) urls.put(address);
+        } catch (IOException ignored) {
+            // not an address
+        }
+    }
+
+    /** Takes the next piece from the page. written: bytes so far; idle: how many times in a row there was nothing. */
+    private void pull(final int mine, final JSONArray urls, final JSONObject found, final OutputStream out, final long written, final int idle) {
+        if (over || mine != turn || page == null) {
+            close(out);
+            return;
+        }
+        page.evaluateJavascript(getter + "(" + urls + ")", new ValueCallback<String>() {
+            @Override
+            public void onReceiveValue(String value) {
+                if (over || mine != turn) {
+                    close(out);
+                    return;
+                }
+                String why;
+                try {
+                    JSONObject piece = new JSONObject(new JSONArray("[" + value + "]").getString(0));
+                    if (!piece.has("error")) {
+                        byte[] data = Base64.decode(piece.getString("data"), Base64.DEFAULT);
+                        out.write(data);
+                        long now = written + data.length, size = piece.optLong("size");
+                        if (now > MOST) throw new IOException("too large");
+                        if (size > 0 && data.length > 0) listener.part(Math.min(1, (double) now / size));
+                        if (piece.optBoolean("end")) {
+                            out.close();
+                            if (now != piece.getLong("done")) throw new IOException("a piece is missing");
+                            finish(found);
+                            return;
+                        }
+                        final int still = data.length > 0 ? 0 : idle + 1;
+                        final long next = now;
+                        if (still > 700) throw new IOException("nothing came");   // the page itself gives up sooner
+                        main.postDelayed(new Runnable() {
+                            @Override
+                            public void run() {
+                                pull(mine, urls, found, out, next, still);
+                            }
+                        }, data.length > 0 ? 30 : 150);
+                        return;
+                    }
+                    why = piece.getString("error");
+                } catch (IOException | JSONException | IllegalArgumentException e) {
+                    why = String.valueOf(e.getMessage());
+                }
+                close(out);
+                if (why.contains("ENOSPC")) fail(FULL);
+                else plain(urls, found, why);
+            }
+        });
+    }
+
+    private static void close(OutputStream out) {
+        try {
+            out.close();
+        } catch (IOException ignored) {
+            // the file is written again or not used
+        }
+    }
+
+    private void finish(JSONObject found) {
+        if (over) return;
+        stop();
+        listener.ready(found);
+    }
+
+    /** A download by the app itself. before: why the page could not. */
+    private void plain(final JSONArray urls, final JSONObject found, final String before) {
         turn++;
         closePage();
         new Thread() {
             @Override
             public void run() {
-                try {
-                    URL from = new URL(address);
-                    if (!ours(from)) throw new IOException("unknown address");
-                    HttpURLConnection c = (HttpURLConnection) from.openConnection();
-                    c.setInstanceFollowRedirects(false);
-                    c.setConnectTimeout(20000);
-                    c.setReadTimeout(20000);
-                    c.setRequestProperty("User-Agent", agent);
+                final StringBuilder why = new StringBuilder(before);
+                for (int i = 0; i < urls.length() && !over; i++) {
                     try {
-                        if (c.getResponseCode() != 200) throw new IOException("answer " + c.getResponseCode());
-                        long size = c.getContentLengthLong(), done = 0, told = 0;
-                        try (InputStream in = c.getInputStream(); OutputStream out = new FileOutputStream(to)) {
-                            byte[] buf = new byte[1 << 16];
-                            for (int n; (n = in.read(buf)) > 0; ) {
-                                if (over) return;
-                                out.write(buf, 0, n);
-                                done += n;
-                                if (done > MOST) throw new IOException("too large");
-                                if (size > 0 && done - told > size / 50) {
-                                    told = done;
-                                    listener.part((double) done / size);
-                                }
+                        save(new URL(urls.getString(i)));
+                        main.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                finish(found);
                             }
-                        }
-                        if (size > 0 && done < size) throw new IOException("cut off");
-                    } finally {
-                        c.disconnect();
+                        });
+                        return;
+                    } catch (IOException | JSONException | RuntimeException e) {
+                        android.util.Log.w("MobileReelStudio", e);
+                        why.append("; ").append(e.getClass().getSimpleName()).append(' ').append(e.getMessage());
                     }
-                    if (over) return;
-                    over = true;
-                    listener.ready(found);
-                } catch (IOException e) {
-                    android.util.Log.w("MobileReelStudio", e);
-                    final String why = e.getMessage() != null && e.getMessage().contains("ENOSPC") ? "The phone is out of storage." : "The reel could not be downloaded. Check that the phone is online, then try again.";
-                    main.post(new Runnable() {
-                        @Override
-                        public void run() {
-                            fail(why);
-                        }
-                    });
                 }
+                main.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        fail(why.indexOf("ENOSPC") >= 0 ? FULL : FAILED + " (" + (why.length() > 300 ? why.substring(0, 300) : why) + ")");
+                    }
+                });
             }
         }.start();
+    }
+
+    private void save(URL from) throws IOException {
+        for (int hop = 0; hop < 5; hop++) {
+            if (!ours(from)) throw new IOException("unknown address " + from.getHost());
+            HttpURLConnection c = (HttpURLConnection) from.openConnection();
+            c.setInstanceFollowRedirects(false);                           // followed here, to look at each address first
+            c.setConnectTimeout(20000);
+            c.setReadTimeout(20000);
+            c.setRequestProperty("User-Agent", agent);
+            try {
+                int answer = c.getResponseCode();
+                if (answer >= 300 && answer < 400 && c.getHeaderField("Location") != null) {
+                    from = new URL(from, c.getHeaderField("Location"));
+                    continue;
+                }
+                if (answer != 200) throw new IOException("answer " + answer);
+                long size = c.getContentLengthLong(), done = 0, told = 0;
+                try (InputStream in = c.getInputStream(); OutputStream out = new FileOutputStream(to)) {
+                    byte[] buf = new byte[1 << 16];
+                    for (int n; (n = in.read(buf)) > 0; ) {
+                        if (over) return;
+                        out.write(buf, 0, n);
+                        done += n;
+                        if (done > MOST) throw new IOException("too large");
+                        if (size > 0 && done - told > size / 50) {
+                            told = done;
+                            listener.part((double) done / size);
+                        }
+                    }
+                }
+                if (done == 0 || done < size) throw new IOException("cut off");
+                return;
+            } finally {
+                c.disconnect();
+            }
+        }
+        throw new IOException("sent on too often");
     }
 
     private void fail(String why) {
