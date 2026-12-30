@@ -136,12 +136,44 @@ function block(ctx, w, h, text, at, { font, px, max, color, shadow, gap, oneLine
   return { x: x - bw, y: y - bh, w: bw * 2, h: bh * 2 };
 }
 
+/** The title as it shows: from when to when, in the edited video's seconds. seconds: null for until the end. Null without words. */
+export function titlePlan(title, total) {
+  const words = title.text.trim();
+  if (!words || total <= 0) return null;
+  const from = Math.max(0, Math.min(title.from, total - 0.5)), to = Math.min(total, from + (title.seconds ?? Infinity));
+  return { ...title, id: 'title', text: words, from, to };
+}
+
+/** Draws the title with its background and returns the box around its words. */
+function drawTitle(ctx, w, h, { text, back, color, backColor, solid, size, at }) {
+  const max = w * 0.84, rows = text.split('\n').map((l) => l.trim().replace(/\s+/g, ' '));
+  let px = w * (w > h ? 5 : 7.6) / 100 * size / 100, lines, wide;
+  const measure = () => { ctx.font = `800 ${px.toFixed(2)}px PoppinsReel, sans-serif`; lines = rows.flatMap((l) => wrap(ctx, l, max)); wide = Math.max(...lines.map((l) => ctx.measureText(l).width)); };
+  const room = () => Math.min(max / wide, h * 0.88 / (px * 1.3 * lines.length));
+  measure();
+  for (let k = 0; k < 8 && room() < 0.999; k++) { px *= Math.max(0.6, room()); measure(); }   // a long word or a long text gets smaller letters
+  const padX = px * 0.42, padY = px * 0.2, step = px * 1.3, bw = wide / 2 + padX, bh = step * lines.length / 2 + padY;
+  const x = Math.min(w - bw, Math.max(bw, at.x * w)), y = Math.min(h - bh, Math.max(bh, at.y * h)), top = y - bh + padY;
+  if (back !== 'none') {
+    ctx.globalAlpha = solid / 100; ctx.fillStyle = backColor; ctx.beginPath();   // one shape, so see-through strips are not darker where they meet
+    if (back === 'box') ctx.roundRect(x - bw, y - bh, bw * 2, bh * 2, px * 0.3);
+    else if (back === 'band') ctx.rect(0, y - bh, w, bh * 2);
+    else lines.forEach((l, i) => { const half = ctx.measureText(l).width / 2; if (half) ctx.roundRect(x - half - padX, top + i * step - px * 0.04, 2 * (half + padX), step + px * 0.08, px * 0.22); });
+    ctx.fill(); ctx.globalAlpha = 1;
+  } else { ctx.shadowColor = 'rgb(0 0 0 / .6)'; ctx.shadowBlur = px * 0.14; ctx.shadowOffsetX = 0; ctx.shadowOffsetY = px * 0.05; }
+  ctx.fillStyle = color; ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
+  lines.forEach((l, i) => ctx.fillText(l, x, top + i * step + px));
+  ctx.shadowColor = 'transparent'; ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;
+  return { x: x - bw, y: y - bh, w: bw * 2, h: bh * 2 };
+}
+
 /**
- * text: {subs, punches, subAt, subSize, punchSize, hot: {style, color} for the word being said, or null}; sizes are percent of the frame's width.
- * Returns the boxes that were drawn, for dragging: {sub, punch}.
+ * text: {title (see titlePlan), subs, punches, subAt, subSize, punchSize, hot: {style, color} for the word being said, or null}; sizes are percent of the frame's width.
+ * intro: the opening words are showing, so only the title joins them. Returns the boxes that were drawn, for dragging: {title, sub, punch}.
  */
-export function drawText(ctx, w, h, t, text) {
-  const sub = current(text.subs, t), punch = current(text.punches, t), boxes = {};
+export function drawText(ctx, w, h, t, text, intro = false) {
+  const sub = !intro && current(text.subs, t), punch = !intro && current(text.punches, t), boxes = {};
+  if (text.title && current([text.title], t)) boxes.title = drawTitle(ctx, w, h, text.title);
   if (sub) boxes.sub = block(ctx, w, h, sub.text, text.subAt, { font: SUB_FONT, px: w * text.subSize / 100, max: w * 0.9, color: '#fff', shadow: 'rgb(0 0 0 / .75)', gap: 1.3, hot: text.hot && { ...text.hot, k: saidAt(sub, t) } });
   if (punch) {
     const hindi = /\p{Script=Devanagari}/u.test(punch.text);

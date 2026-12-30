@@ -1,8 +1,8 @@
 # NewStyleEditor (first called MobileReelStudio)
 
-A separate Android app (Android 10 or newer): clean noise, steady shaky video, make parts black and white, remove pauses, remove repeats, zoom on sentences, follow a script, show subtitles and punch words, choose the shape, add an opening effect, an end card and music, save to the gallery. It can also save only the sound of a video or of an Instagram reel. All editing runs on the phone without the internet; only getting a reel from its link uses it.
+A separate Android app (Android 10 or newer): clean noise, steady shaky video, make parts black and white, remove pauses, remove repeats, zoom on sentences, follow a script, show subtitles, a title and punch words, choose the shape, add an opening effect, an end card and music, save to the gallery. It can also save only the sound of a video or of an Instagram reel. All editing runs on the phone without the internet; only getting a reel from its link uses it.
 
-- `web/`: the app's screens and logic. `picture.js` keeps the preview picture with the sound, `text.js` draws subtitles and punch words, `script.js` lines the script up with the voice, `dsp.js` is the sound analysis, `export.js` writes the MP4, `timeline.js` draws the timeline and handles touches on it, `app.js` is the screen.
+- `web/`: the app's screens and logic. `picture.js` keeps the preview picture with the sound, `text.js` draws the title, subtitles and punch words, `script.js` lines the script up with the voice, `dsp.js` is the sound analysis, `export.js` writes the MP4, `timeline.js` draws the timeline and handles touches on it, `app.js` is the screen.
 - `android/`: a small shell that shows those pages, opens the video picker and saves to the gallery.
 - `build.sh`: builds the APK. The third-party parts are downloaded by npm with fixed versions, not stored here.
 
@@ -24,7 +24,7 @@ A vlog has several clips: some with talking, some with B-roll that lies on top o
 
 ## Moving the picture by hand
 
-A pinch (or the mouse wheel) on the preview zooms the video, and a drag beside the texts moves it; a drag on a subtitle or punch word still moves that text. `S.views` holds the result, `{z, x, y}` for the whole video (`all`) or for each clip of a vlog (its id), and `place` in `frame.js` turns it into a position for the preview and the saved video alike. The sentence zoom comes on top of it.
+A pinch (or the mouse wheel) on the preview zooms the video, and a drag beside the texts moves it; a drag on the title, a subtitle or punch word still moves that text. `S.views` holds the result, `{z, x, y}` for the whole video (`all`) or for each clip of a vlog (its id), and `place` in `frame.js` turns it into a position for the preview and the saved video alike. The sentence zoom comes on top of it.
 
 ## Audio download
 
@@ -48,3 +48,5 @@ The song is a bar on the timeline. `S.music` holds which part of it is heard: `s
 `laptop/` runs the same page in a phone-sized Chrome or Edge window on Windows; `phone.py` does what the Android side does
 (files, music folder, saving, keeping work, speech to text). After `build.sh`, `laptop/pack.sh NAME` makes the zip.
 `laptop/latest.json` names the newest zip and its SHA-256, and the laptop version fetches it by itself when it starts.
+
+The title (`S.title`) counts in seconds of the finished video, so it stays at the start when pauses are cut later; `seconds: null` means until the end. It also shows during the intro words, where subtitles do not.

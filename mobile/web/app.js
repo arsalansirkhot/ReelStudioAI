@@ -1,7 +1,7 @@
 import * as D from './dsp.js';
 import { drawBackdrop, filterAt, outputSize, place, ratioOf, turned, turning, zoomRange } from './frame.js';
 import { joinWords, lessons, readDesktop } from './words.js';
-import { FONTS, current, saidAt, drawText, plainWord, punchPlan, shift, spoken, subtitlePlan, wordKey, wordsOf } from './text.js';
+import { FONTS, current, saidAt, drawText, plainWord, punchPlan, shift, spoken, subtitlePlan, titlePlan, wordKey, wordsOf } from './text.js';
 import { alike, retype, roman, skeleton } from './transcript.js';
 import { Picture } from './picture.js';
 import { Timeline } from './timeline.js';
@@ -63,6 +63,8 @@ const defaults = () => ({
   turn: 0, shape: 'original', fill: true, move: 50, views: {}, script: { text: '', language: remembered('language') || 'kokni', into: remembered('into') || 'same', heard: false, lines: [], takes: [], notes: [] },
   subs: true, subSize: 0, subCount: 4, subPlain: true, subHot: 'color', subHotColor: '#FFD84A', subAt: { ...HOME.sub },
   chosen: [], punchSize: 16, punchAt: { ...HOME.punch }, punchPlaces: {}, punchEach: false, times: {},
+  // from, seconds: in the finished video, so a title at the start stays there; seconds is null for until the end. size: percent of the usual one.
+  title: { text: '', from: 0, seconds: 3, back: 'box', color: '#111111', backColor: '#FFFFFF', solid: 100, size: 100, at: { x: 0.5, y: 0.2 } },
   hook: { style: 'none', speed: 1, sound: 'shutter', volume: 60, seconds: 2.5, line: 47, color: '#A9D3DF', edits: {}, own: '' },
   outro: { preset: 'follow', text1: '', text2: '', seconds: 1.5, size: 1, dark: false, ...remembered('outro'), on: false },
   music: { id: null, name: '', duration: 0, level: 'balanced', start: 0, from: 0, to: null, repeat: true },   // start: second of the song; from, to: seconds of the finished video, null for its end
@@ -139,6 +141,7 @@ function change(fn, { undo = true } = {}) {
 }
 function planText() {
   text = {
+    title: titlePlan(S.title, D.totalOf(keep)),
     subs: S.subs ? subtitlePlan(S.script, keep, { count: S.subCount, plain: S.subPlain, times: S.times, stops }) : [],
     punches: punchPlan(S.script, keep, S.chosen, S.punchPlaces, S.punchAt, S.times, stops),
     subAt: S.subAt, subSize: S.subSize, punchSize: S.punchSize, hot: S.subHot === 'none' ? null : { style: S.subHot, color: S.subHotColor },
@@ -352,23 +355,24 @@ const line = new Timeline($('line'), () => ({ lane: WHOLE.includes(tool) ? whole
   pick: choosePick,
   text({ kind, id, part }, by, row) {
     if (kind === 'song') return moveSong(part, by);
+    if (kind === 'title') return moveTitle(part, by);
     if (kind === 'over' || kind === 'alone') return moveBroll({ kind, id, part }, by, row);
     moving ??= { before: structuredClone(S), list: listOf(kind) };
     S.times = { ...moving.before.times };
     for (const [k, [a, b]] of Object.entries(shift(moving.list, id, part, by, D.totalOf(keep)))) S.times[k] = [D.outToSrc(a, keep), D.outToSrc(b - 1e-3, keep) + 1e-3];
     planText(); shown = ''; showText(); line.draw(); drawPick();
   },
-  textDone() { if (songMove) return songMoved(); hideEnds(); if (!moving) return; noteUndo(moving.before); moving = null; if (V.clips && !WHOLE.includes(tool)) P.pos = Math.min(line.at, Math.max(0, full() - 0.02)); refresh(); },
+  textDone() { if (songMove) return songMoved(); hideEnds(); if (!moving) return; noteUndo(moving.before); const { title } = moving; moving = null; if ((V.clips || title) && !WHOLE.includes(tool)) P.pos = Math.min(line.at, Math.max(0, full() - 0.02)); refresh(); },
 });
 let moving = null;
-const listOf = (kind) => (kind === 'sub' ? text.subs : kind === 'punch' ? text.punches : kind === 'song' ? [songBar()].filter(Boolean) : kind === 'over' ? top : alones);
+const listOf = (kind) => (kind === 'title' ? [text.title].filter(Boolean) : kind === 'sub' ? text.subs : kind === 'punch' ? text.punches : kind === 'song' ? [songBar()].filter(Boolean) : kind === 'over' ? top : alones);
 
 /** Chooses a text on the timeline: it gets handles, and its own buttons take the place of the tools. */
 function choosePick(p) {
   if (!p && !pick) return;
   const clip = p && ['over', 'alone'].includes(p.kind);
   if (!p) $('toast').hidden = true;
-  if (clip) { if (tool !== 'clips') openTab('clips'); trim = null; } else if (p && tool && !(tool === 'punch' && p.kind === 'punch')) openTab(null, true);
+  if (clip) { if (tool !== 'clips') openTab('clips'); trim = null; } else if (p && tool && !(['punch', 'title'].includes(tool) && p.kind === tool)) openTab(null, true);
   if (p?.id !== pick?.id) { sliding = null; slipping = false; }
   pick = p;
   if (!p && !tool && V.clips) openTab('clips'); else draw();
@@ -384,7 +388,7 @@ function drawPick() {
  const tune = bar && pick.kind === 'song', inSong = (t) => clockText(Math.min(t, S.music.duration));
   $('length').replaceChildren(...(tune ? [`${(it.to - it.from).toFixed(1)} s`, small(` ${inSong(it.start)} to ${inSong(it.start + it.to - it.from)} of ${clockText(it.duration)}`)] : bar ? [`${(it.to - it.from).toFixed(1)} s`, small(` from ${clockText(it.from)}`)] : [minutes(full()), small(` was ${minutes(recorded())}`)]));
   if (!bar) return;
-  $('pickEdit').hidden = pick.kind !== 'sub' || !S.script.heard; $('pickOff').hidden = tune || pick.kind === 'sub'; $('pickUsual').hidden = tune;
+  $('pickEdit').hidden = pick.kind !== 'title' && (pick.kind !== 'sub' || !S.script.heard); $('pickOff').hidden = tune || pick.kind === 'sub'; $('pickUsual').hidden = tune || pick.kind === 'title';
   for (const id of ['songFrom', 'songTo', 'songSlip', 'songMore']) $(id).hidden = !tune;
   $('songSlip').setAttribute('aria-pressed', String(slipping)); $('songSlip').lastChild.textContent = slipping ? 'Slide done' : 'Slide inside';
   $('pickUsual').disabled = !S.times[it.id];
@@ -436,15 +440,15 @@ function placePicture(fresh) {
   $('refit').hidden = !S.views[viewKey(clip)];
 }
 let shown = '', boxes = {};
-/** Draws the subtitles and punch words for this moment, only when they change. */
+/** Draws the title, subtitles and punch words for this moment, only when they change. */
 function showText() {
-  const c = $('text'), ok = text && !P.only && peeked() === undefined && !P.ended && !(hook?.style === 'intro' && P.pos < hook.seconds);   // the intro has its own words
-  const sub = ok && current(text.subs, P.pos), id = ok ? JSON.stringify([sub?.text, sub && text.hot && [text.hot, saidAt(sub, P.pos)], current(text.punches, P.pos), text.subAt, text.subSize, text.punchSize, c.width, c.height]) : '-';
+  const c = $('text'), ok = text && !P.only && peeked() === undefined && !P.ended, intro = hook?.style === 'intro' && P.pos < hook.seconds;   // the intro has its own words
+  const words = ok && !intro, sub = words && current(text.subs, P.pos), id = ok ? JSON.stringify([text.title && current([text.title], P.pos), sub?.text, sub && text.hot && [text.hot, saidAt(sub, P.pos)], words && current(text.punches, P.pos), text.subAt, text.subSize, text.punchSize, c.width, c.height]) : '-';
   if (id === shown) return;
   shown = id;
   const g = c.getContext('2d');
   g.clearRect(0, 0, c.width, c.height);
-  boxes = ok ? drawText(g, c.width, c.height, P.pos, text) : {};
+  boxes = ok ? drawText(g, c.width, c.height, P.pos, text, intro) : {};
   if (drag?.guide) { g.fillStyle = '#ffc247'; g.fillRect(c.width / 2 - 1, 0, 2, c.height); }
 }
 
@@ -786,7 +790,7 @@ function fingerUp(e) {
 function startDrag(e) {
   justDragged = false;
   const c = $('text'), r = c.getBoundingClientRect(), k = c.width / r.width, x = (e.clientX - r.left) * k, y = (e.clientY - r.top) * k, slack = 14 * k;
-  const hit = ['punch', 'sub'].find((n) => boxes[n] && x > boxes[n].x - slack && x < boxes[n].x + boxes[n].w + slack && y > boxes[n].y - slack && y < boxes[n].y + boxes[n].h + slack);
+  const hit = ['punch', 'sub', 'title'].find((n) => boxes[n] && x > boxes[n].x - slack && x < boxes[n].x + boxes[n].w + slack && y > boxes[n].y - slack && y < boxes[n].y + boxes[n].h + slack);
   if (!hit) return;
   justDragged = true;
   if (P.playing) { P.stop(); P.show(true); }                               // hold the text still under the finger
@@ -801,7 +805,8 @@ function moveDrag(e) {
   drag.guide = Math.abs(at.x - 0.5) < 0.02;
   if (drag.guide) at.x = 0.5;
   drag.moved = true;
-  if (hit === 'sub') S.subAt = text.subAt = at;
+  if (hit === 'title') S.title.at = text.title.at = at;
+  else if (hit === 'sub') S.subAt = text.subAt = at;
   else if (S.punchEach) S.punchPlaces = { ...S.punchPlaces, [key]: at };
   else { S.punchAt = at; S.punchPlaces = {}; }
   if (hit === 'punch') text.punches = punchPlan(S.script, keep, S.chosen, S.punchPlaces, S.punchAt, S.times, stops);
@@ -813,6 +818,66 @@ function endDrag() {
   drag = null; shown = '';
   if (moved) { noteUndo(before); refresh(); } else showText();
 }
+
+// ---- the title
+/** Goes to where the title can be seen. */
+function showTitle() { const it = text.title; if (it && !P.playing && !P.again && !(P.pos >= it.from && P.pos < it.to)) P.seek(Math.min(it.from + 0.1, (it.from + it.to) / 2)); }
+function dropTitle() { P.stop(); pick = null; change((s) => { s.title.text = ''; }); }
+/** The title's bar on the timeline, or one of its ends, after a drag. */
+function moveTitle(part, by) {
+  moving ??= { before: structuredClone(S), title: text.title };
+  const { from, to } = moving.title, total = D.totalOf(keep), least = Math.min(0.5, to - from), near = 7 / line.pps, clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  let a = from, b = to;
+  if (part === 'move') { a = clamp(from + by, 0, total - (to - from)); b = a + to - from; } else if (part === 'from') a = clamp(from + by, 0, to - least); else b = clamp(to + by, from + least, total);
+  if (a < near && part !== 'to') { if (part === 'move') b -= a; a = 0; }
+  S.title = { ...S.title, from: a, seconds: b > total - near && part !== 'move' ? null : b - a };
+  planText(); shown = ''; showText(); line.draw(); drawPick(); drawTitleTab();
+}
+function drawTitleTab() {
+  const t = S.title, it = text.title, total = D.totalOf(keep), box = $('titleText'), len = it ? it.to - it.from : 0, slide = $('titleSeconds');
+  if (document.activeElement !== box) box.value = t.text;
+  $('titleBox').hidden = !it;
+  if (!it) return;
+  slide.max = Math.max(0.5, Math.min(30, total - it.from)); slide.value = len; $('titleSecondsV').textContent = `${len.toFixed(1)} s`;
+  const all = len > total - 0.05;
+  $('titleWhen').textContent = `${all ? 'It shows during the whole video.' : `It shows from ${clockText(it.from)} to ${clockText(it.to)}.`} On the timeline, drag its bar to move it, or its white ends to change the length.`;
+  $('titleWhole').disabled = all;
+  choose('titleBack', t.back); $('titleBackBox').hidden = t.back === 'none';
+  $('titleSolid').value = t.solid; $('titleSolidV').textContent = `${t.solid}%`; $('titleSize').value = t.size; $('titleSizeV').textContent = `${t.size}%`;
+  titleColor(t.color); titleBackColor(t.backColor);
+}
+const hexOf = (hue, light) => { const l = light / 100, a = 0.85 * Math.min(l, 1 - l); return `#${[0, 8, 4].map((n) => { const k = (n + hue / 30) % 12; return Math.round(255 * (l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1)))).toString(16).padStart(2, '0'); }).join('')}`.toUpperCase(); };
+/** Ready colours in a row, and a last button to mix any other one. Returns what shows the colour in use. */
+function colours(id, set) {
+  const box = $(id), name = box.getAttribute('aria-label'), dots = document.createElement('div'), mix = document.createElement('div'), any = document.createElement('button');
+  const ready = Object.entries({ White: '#FFFFFF', Black: '#111111', Red: '#E5342B', Yellow: '#FFD84A', Green: '#5CE08A', Blue: '#5CC8FF' });
+  let hue = 280, light = 60, fresh = true;
+  box.removeAttribute('aria-label'); dots.className = 'swatches'; dots.setAttribute('role', 'radiogroup'); dots.setAttribute('aria-label', name); mix.className = 'mix'; mix.hidden = true;
+  const dot = (b, label, fn) => { b.setAttribute('role', 'radio'); b.setAttribute('aria-label', label); b.onclick = fn; dots.append(b); };
+  for (const [label, v] of ready) { const b = document.createElement('button'); b.dataset.v = v; b.style.background = v; dot(b, label, () => { mix.hidden = true; set(v, true); }); }
+  any.className = 'any'; dot(any, 'Another colour', () => { mix.hidden = false; set(hexOf(hue, light), true); mix.scrollIntoView({ block: 'nearest' }); });
+  const slider = (label, max, fn) => {
+    const l = document.createElement('label'), s = document.createElement('span'), i = document.createElement('input');
+    l.className = 'slide'; s.textContent = label; Object.assign(i, { type: 'range', min: 0, max, step: 1 }); l.append(s, i); mix.append(l);
+    i.oninput = () => { fn(Number(i.value)); set(hexOf(hue, light), fresh); fresh = false; }; i.onchange = () => { fresh = true; };
+    return i;
+  };
+  const h = slider('Colour', 359, (v) => { hue = v; }), l = slider('Dark to light', 100, (v) => { light = v; });
+  h.style.background = `linear-gradient(90deg, ${[0, 60, 120, 180, 240, 300, 359].map((v) => hexOf(v, 55)).join()})`;
+  box.append(dots, mix);
+  return (now) => {
+    const own = !ready.some(([, v]) => v === now);
+    if (own && now !== hexOf(hue, light)) {                                // mixed earlier: find it back
+      const [r, g, b] = [1, 3, 5].map((k) => parseInt(now.slice(k, k + 2), 16) / 255), top = Math.max(r, g, b), low = Math.min(r, g, b), d = top - low;
+      light = Math.round(50 * (top + low)); if (d) hue = Math.round(60 * (top === r ? ((g - b) / d + 6) % 6 : top === g ? (b - r) / d + 2 : (r - g) / d + 4)) % 360;
+    }
+    for (const b of dots.children) b.setAttribute('aria-checked', String(b === any ? own : b.dataset.v === now));
+    any.style.background = own ? now : ''; h.value = hue; l.value = light;
+    l.style.background = `linear-gradient(90deg, #000, ${hexOf(hue, 50)}, #fff)`;
+  };
+}
+const setColour = (key) => (v, undo) => { change((s) => { s.title[key] = v; }, { undo }); showTitle(); };
+const titleColor = colours('titleColor', setColour('color')), titleBackColor = colours('titleBackColor', setColour('backColor'));
 
 function drawTextTabs() {
   const { lines, takes } = S.script, ready = takes.length > 0;
@@ -1014,12 +1079,12 @@ function draw() {
   drawMono();
   choose('ratio', S.shape); choose('fill', S.fill ? 1 : 0); $('move').value = 100 * (S.views[viewKey(seenNow())]?.[moveSide()] ?? S.move / 100);
   $('fitting').hidden = S.shape === 'original'; $('moveRow').hidden = !S.fill;
-  drawBroll(); drawShelf(); drawScript(); drawTextTabs(); drawEnds();
+  drawBroll(); drawShelf(); drawScript(); drawTitleTab(); drawTextTabs(); drawEnds();
 
   choose('size', S.size);
   const [w, h] = outputSize(view(), S.size, S.shape, S.fill);
   $('exportNote').textContent = `${w} × ${h}, ${V.fps} frames per second, ${clockText(total)} long. Keep the app open while it saves.`;
-  const done = { noise: S.clean, steady: S.steady.on, pauses: seen.has('pauses'), repeats: seen.has('repeats'), subs: S.subs && S.script.takes.length > 0, punch: S.chosen.length > 0, zoom: seen.has('zoom'), mono: S.mono.length > 0, hook: !!hook, outro: !!outro, music: !!S.music.id, broll: S.over.length + S.alone.length > 0 };
+  const done = { noise: S.clean, steady: S.steady.on, pauses: seen.has('pauses'), repeats: seen.has('repeats'), subs: S.subs && S.script.takes.length > 0, title: !!text.title, punch: S.chosen.length > 0, zoom: seen.has('zoom'), mono: S.mono.length > 0, hook: !!hook, outro: !!outro, music: !!S.music.id, broll: S.over.length + S.alone.length > 0 };
   for (const b of $('tools').children) b.classList.toggle('done', !!done[b.dataset.tab]);
   drawPick(); layoutFrame(); line.draw();
 }
@@ -2214,9 +2279,9 @@ async function save() {
 
 // ---------------------------------------------------------------- controls
 // The order of work. Shape and Save are not steps; they open from their own buttons.
-const STEPS = [['noise', 'Audio'], ['steady', 'Stabilise'], ['pauses', 'Pauses'], ['repeats', 'Repeats'], ['subs', 'Subtitles'], ['punch', 'Punch words'], ['zoom', 'Zoom'], ['mono', 'Black and white'], ['hook', 'Hook'], ['outro', 'Outro'], ['music', 'Music']];
+const STEPS = [['noise', 'Audio'], ['steady', 'Stabilise'], ['pauses', 'Pauses'], ['repeats', 'Repeats'], ['subs', 'Subtitles'], ['title', 'Title'], ['punch', 'Punch words'], ['zoom', 'Zoom'], ['mono', 'Black and white'], ['hook', 'Hook'], ['outro', 'Outro'], ['music', 'Music']];
 /** A vlog has one step more, after the sentences are known. */
-const steps = () => (V?.clips ? STEPS.flatMap((s) => (s[0] === 'subs' ? [s, ['broll', 'B-roll']] : [s])) : STEPS);
+const steps = () => (V?.clips ? STEPS.flatMap((s) => (s[0] === 'title' ? [s, ['broll', 'B-roll']] : [s])) : STEPS);
 const TITLES = { ...Object.fromEntries(STEPS), broll: 'B-roll', shape: 'Shape of the video', export: 'Save video' };
 /** Opens a tool in place of the tool bar, or goes back to the bar when there is no name. */
 function openTab(name, bare) {
@@ -2227,9 +2292,11 @@ function openTab(name, bare) {
   trim = null; sliding = null; hideEnds(); $('peekNote').hidden = true;
   if (P.only) P.stop();
   songStop();
+  const closing = tool;
   sel = null; own = greying = false; tool = name; unsteadied = false; chosenLines = null; placing = null;
   if (showed && !$('editor').hidden) P.show(true);
-  if (name) { pick = null; $('toast').hidden = true; }
+  if (name || closing === 'title') pick = null;
+  if (name) $('toast').hidden = true;
   $('sheet').hidden = !name; document.body.classList.toggle('open', !!name); drawHomeBar();
   if (!name) { if (V && keep.length) { here(); draw(); } return; }
   seen.add(name);
@@ -2239,6 +2306,7 @@ function openTab(name, bare) {
   $('sheetTitle').textContent = TITLES[name] || 'Clips'; $('panels').scrollTop = 0;
   if (name === 'subs') $('setup').open = !S.script.takes.length;
   if (name === 'music') findSongs();
+  if (name === 'title' && text?.title) pick = { kind: 'title', id: 'title' };   // its ends can be dragged straight away
   here();
   if (name === 'repeats' && repeats.length) { const i = repeats.findIndex((r) => !decided(r)); showRepeat(i < 0 ? 0 : i); } else draw();
 }
@@ -2345,10 +2413,12 @@ $('pickDone').onclick = () => choosePick(null);
 $('pickPlay').onclick = () => { const it = listOf(pick.kind).find((x) => x.id === pick.id); P.stop(); if (pick.kind === 'song') { P.pos = it.from; return P.start(it.to); } P.pos = Math.max(0, it.from - 0.3); P.start(Math.min(D.totalOf(keep), it.to + 0.3)); };
 $('pickUsual').onclick = () => change((s) => { s.times = { ...s.times }; delete s.times[pick.id]; });
 $('pickOff').onclick = () => {
+  if (pick.kind === 'title') return dropTitle();
   const it = text.punches.find((x) => x.id === pick.id), gone = it.keys;
   pick = null; change((s) => { s.chosen = s.chosen.filter((k) => !gone.includes(k)); });
 };
 $('pickEdit').onclick = () => {
+  if (pick.kind === 'title') return openTab('title');
   const it = text.subs.find((x) => x.id === pick.id);
   $('toast').hidden = true; openTab('subs'); editLine(it.line);
 };
@@ -2464,6 +2534,20 @@ $('packOpen').onclick = () => { const e = phone.packOpen(packOf()); if (e) toast
 $('packRemove').onclick = () => phone.packRemove(packOf());
 $('forget').onclick = () => { const all = remembered('spellings') || {}; delete all[written()]; remember('spellings', all); draw(); };
 $('next').onclick = () => { const all = steps(); openTab(all[all.findIndex(([name]) => name === tool) + 1][0]); };
+for (const id of ['titleSolid', 'titleSize']) onSlide(id, (s, v) => { s.title[id.slice(5).toLowerCase()] = v; });
+onSlide('titleSeconds', (s, v) => { const left = D.totalOf(keep) - text.title.from; s.title.seconds = v > left - 0.1 ? null : v; });
+for (const id of ['titleSolid', 'titleSize']) $(id).addEventListener('input', showTitle);
+onChoice('titleBack', (v) => { change((s) => { s.title.back = v; }); showTitle(); });
+$('titleWhole').onclick = () => change((s) => { Object.assign(s.title, { from: 0, seconds: null }); });
+$('titlePlay').onclick = () => { const { from, to } = text.title; P.stop(); P.pos = from; P.start(Math.min(D.totalOf(keep), to + 0.5)); };
+$('titleOff').onclick = dropTitle;
+{
+  const box = $('titleText');
+  let fresh = true;                                                        // one undo step for each time it is typed in
+  box.oninput = () => { const had = !!text.title; change((s) => { s.title.text = box.value; }, { undo: fresh }); fresh = false; if (!had && text.title) { pick = { kind: 'title', id: 'title' }; draw(); } showTitle(); };
+  box.onfocus = () => { fresh = true; clearTimeout(typing); document.body.classList.add('typing'); };
+  box.onblur = () => { typing = setTimeout(() => document.body.classList.remove('typing'), 300); };
+}
 // Correcting a line needs the room of the video too, like typing the script.
 const TYPED = 'input:not([type]), input[type=text]';
 $('panels').addEventListener('focusin', (e) => { if (e.target.matches(TYPED)) { clearTimeout(typing); document.body.classList.add('typing'); } });

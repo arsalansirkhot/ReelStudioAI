@@ -153,8 +153,11 @@ summary::after { content: ""; width: 9px; height: 9px; border: solid var(--soft)
 #transcribe { margin: 12px 0 0; }
 .edit { display: block; }
 #panels input[type=text] { margin: 4px 0 0; } #panels input[type=text]:focus { outline: 2px solid var(--ink); }
-.swatches { display: flex; gap: 8px; margin: 8px 0; } .swatches button { width: 44px; min-height: 44px; padding: 0; border-radius: 50%; } .swatches button[aria-checked=true] { box-shadow: 0 0 0 3px var(--panel), 0 0 0 5px var(--ink); }
+.swatches { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; } .swatches button { width: 44px; min-height: 44px; padding: 0; border-radius: 50%; } .swatches button[aria-checked=true] { box-shadow: 0 0 0 3px var(--panel), 0 0 0 5px var(--ink); }
 .edit input, #panels input[type=text] { width: 100%; font: inherit; color: var(--ink); background: var(--ground); border: 1px solid var(--line); border-radius: 12px; min-height: 48px; padding: 0 12px; margin-bottom: 8px; }
+.swatches button { border: 1px solid var(--line); }
+button.any { background: conic-gradient(#e5342b, #ffd84a, #5ce08a, #5cc8ff, #b06bff, #e5342b); }
+.mix input { appearance: none; height: 28px; border-radius: 14px; margin: 8px 0; } .mix input::-webkit-slider-thumb { appearance: none; width: 28px; height: 28px; border-radius: 50%; background: #fff; border: 3px solid var(--ground); }
 li mark { background: none; color: var(--done); }
 
 .choices { display: flex; gap: 4px; background: var(--ground); padding: 4px; border-radius: 16px; margin: 8px 0; }

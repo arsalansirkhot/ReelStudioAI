@@ -4,9 +4,9 @@ import { outToSrc, srcToOut, totalOf } from './dsp.js';
 import { turning } from './frame.js';
 import { SHAPE } from './music.js';
 
-const C = { ground: '#0b0b0c', soft: '#b3b1ad', sound: '#5cc4a8', band: '#15302a', gone: '#7a3a35', goneBand: '#241414', red: '#e5342b', sub: '#ece6d8', music: '#2f4c78', wave: '#7f9fce', card: '#fdfdfd', subInk: '#2a2519', ink: '#f6f5f3', grip: '#77736c', over: '#1c3450', overInk: '#7db8ff', alone: '#5cc4a8' };
+const C = { ground: '#0b0b0c', soft: '#b3b1ad', sound: '#5cc4a8', band: '#15302a', gone: '#7a3a35', goneBand: '#241414', red: '#e5342b', sub: '#ece6d8', title: '#b9a5f2', music: '#2f4c78', wave: '#7f9fce', card: '#fdfdfd', subInk: '#2a2519', ink: '#f6f5f3', grip: '#77736c', over: '#1c3450', overInk: '#7db8ff', alone: '#5cc4a8' };
 const ICONS = {                                                            // at the left of a vlog's rows: on top, talking, sound, words
-  over: 'M8 4h13v10H8zM3 9v11h13', pic: 'M5 5h14v10h-8l-4 4v-4H5z', wave: 'M4 10v4h4l5 4V6L8 10zM16.5 9a4 4 0 0 1 0 6', sub: 'M3 5h18v14H3zM7 14h5M15 14h2M7 10.5h2M12 10.5h5', punch: 'M5 6V4h14v2M12 4v16M9 20h6', music: 'M10 17V6l10-2v11M4 17a3 3 0 1 0 6 0a3 3 0 1 0-6 0M14 15a3 3 0 1 0 6 0a3 3 0 1 0-6 0',
+  over: 'M8 4h13v10H8zM3 9v11h13', pic: 'M5 5h14v10h-8l-4 4v-4H5z', wave: 'M4 10v4h4l5 4V6L8 10zM16.5 9a4 4 0 0 1 0 6', title: 'M3 5h18v14H3zM8 9h8M12 9v7', sub: 'M3 5h18v14H3zM7 14h5M15 14h2M7 10.5h2M12 10.5h5', punch: 'M5 6V4h14v2M12 4v16M9 20h6', music: 'M10 17V6l10-2v11M4 17a3 3 0 1 0 6 0a3 3 0 1 0-6 0M14 15a3 3 0 1 0 6 0a3 3 0 1 0-6 0',
 };
 const GRIP = 16;                                                           // width of a handle, drawn outside its box
 const SIDE = 30;                                                           // room for the icons
@@ -28,12 +28,12 @@ export class Timeline {
     const d = this.data(), up = d.vlog ? 36 : 0, r = { ruler: 20, pic: [22 + up, pic], wave: [26 + up + pic, wave] };
     if (up) r.over = [22, 32];
     let y = 26 + up + pic + wave + 6;
-    for (const kind of ['sub', 'punch']) if (this.list(text, kind)?.length) { r[kind] = [y, 28]; y += 32; }
+    for (const kind of ['title', 'sub', 'punch']) if (this.list(text, kind)?.length) { r[kind] = [y, 28]; y += 32; }
     if (d.song) { r.song = [y, 28]; y += 32; if (d.pick?.kind === 'song') { r.strip = [y, 34]; y += 38; } }   // the strip is the whole song
     r.height = y;
     return r;
   }
-  list(text, kind) { return kind === 'sub' ? text?.subs : kind === 'punch' ? text?.punches : kind === 'song' ? [this.data().song].filter(Boolean) : kind === 'over' ? this.data().top : this.data().alones; }
+  list(text, kind) { return kind === 'title' ? [text?.title].filter(Boolean) : kind === 'sub' ? text?.subs : kind === 'punch' ? text?.punches : kind === 'song' ? [this.data().song].filter(Boolean) : kind === 'over' ? this.data().top : this.data().alones; }
   nameOf(src) { const { clips } = this.data(); return `Clip ${clips.findLastIndex((c) => src >= c.from - 1e-6) + 1}`; }
 
   x(laneTime) { return this.w / 2 + (laneTime - this.at) * this.pps; }
@@ -135,8 +135,8 @@ export class Timeline {
     }
     if (r.song) this.music(g, d, r, label);
 
-    // Subtitles and punch words
-    for (const [kind, bg, ink, font] of [['sub', C.sub, C.subInk, '500 13px Figtree, sans-serif'], ['punch', C.red, '#fff', '700 13px Figtree, sans-serif']]) {
+    // Title, subtitles and punch words
+    for (const [kind, bg, ink, font] of [['title', C.title, '#1d1433', '700 13px Figtree, sans-serif'], ['sub', C.sub, C.subInk, '500 13px Figtree, sans-serif'], ['punch', C.red, '#fff', '700 13px Figtree, sans-serif']]) {
       if (!r[kind]) continue;
       const [y, tall] = r[kind];
       const chosen = (it) => d.pick?.kind === kind && d.pick.id === it.id, list = this.list(d.text, kind);
@@ -146,7 +146,7 @@ export class Timeline {
         if (on) { g.fillStyle = '#fff'; g.beginPath(); g.roundRect(a - GRIP, y - 1, b - a + 2 * GRIP, tall + 2, 9); g.fill(); g.fillStyle = C.grip; for (const e of [a - GRIP / 2, b + GRIP / 2]) g.fillRect(e - 1, y + 8, 2, tall - 16); }
         g.fillStyle = bg; g.beginPath(); g.roundRect(a + (on ? 0 : 1), y + (on ? 1 : 0), Math.max(2, b - a - (on ? 0 : 2)), tall - (on ? 2 : 0), on ? 2 : 7); g.fill();
         g.save(); g.clip(); g.fillStyle = ink; g.font = font; g.textAlign = 'left';
-        g.fillText(it.text, Math.max(a, Math.min(0, b - 40)) + 8, y + tall / 2 + 1); g.restore();
+        g.fillText(it.text.replace(/\s+/g, ' '), Math.max(a, Math.min(0, b - 40)) + 8, y + tall / 2 + 1); g.restore();
         if (kind === 'sub' && d.mark && it.from < d.mark[1] - 0.05 && it.to > d.mark[0] + 0.05) { g.strokeStyle = C.overInk; g.lineWidth = 3; g.beginPath(); g.roundRect(a + 1, y, Math.max(2, b - a - 2), tall, 7); g.stroke(); }
       }
     }
@@ -273,7 +273,7 @@ export class Timeline {
   textAt(x, y) {
     const d = this.data(), r = this.rows();
     if (d.vlog) r.alone = [r.pic[0] + 6, r.wave[0] + r.wave[1] - r.pic[0] - 12];
-    for (const kind of ['sub', 'punch', 'over', 'alone', 'song']) {
+    for (const kind of ['title', 'sub', 'punch', 'over', 'alone', 'song']) {
       if (!r[kind] || y < r[kind][0] - 5 || y > r[kind][0] + r[kind][1] + 5) continue;
       const list = this.list(d.text, kind), chosen = d.pick?.kind === kind && list.find((i) => i.id === d.pick.id);
       if (chosen) {
@@ -327,7 +327,7 @@ export class Timeline {
       q.at ??= this.at;
       const go = () => this.on.text(q.hit, (this.fingers.get(e.pointerId) - q.x) / this.pps + this.at - q.at, y < this.rows().pic[0] - 4 ? 'over' : 'alone');
       go();
-      if (q.hit.kind === 'song' || (this.data().vlog && ['over', 'alone'].includes(q.hit.kind))) this.drift(() => (this.grip === q ? this.fingers.get(e.pointerId) : null), go);
+      if (['song', 'title'].includes(q.hit.kind) || (this.data().vlog && ['over', 'alone'].includes(q.hit.kind))) this.drift(() => (this.grip === q ? this.fingers.get(e.pointerId) : null), go);
     } else if (q.kind === 'slide') {
       if (!q.moved && Math.abs(x - q.x) > 7) { q.moved = true; clearTimeout(this.hold); }
       if (!q.moved) return;

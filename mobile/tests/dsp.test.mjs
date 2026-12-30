@@ -57,6 +57,8 @@ console.log('ok');
   near(less[1].to - less[1].from, 0.2); near(less[0].to, subs[0].to);
   const cutLater = T.subtitlePlan(script, [[0.9, 1.6], [1.7, 2.6], [2.9, 4.1]], { count: 3, plain: true, times: hold(T.shift(subs, one.id, 'from', -0.5, total)) });
   near(cutLater.at(-1).from, 1.2);                                                   // later cuts do not shift it against the picture
+  const title = { text: ' Hello ', from: 0, seconds: 3 }, when = (t, all) => { const p = T.titlePlan({ ...title, ...t }, all); return p && [p.from, p.to]; };
+  assert.deepEqual([when({}, 10), when({ seconds: null }, 10), when({}, 2), when({ from: 9 }, 5), when({ text: ' \n' }, 10)], [[0, 3], [0, 10], [0, 2], [4.5, 5], null]);   // it stays inside the video
 }
 console.log('text ok');
 {

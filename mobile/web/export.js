@@ -355,7 +355,7 @@ export async function exportVideo({ src, sound, hook, outro, masks, steady, mono
         ctx.setTransform(1, 0, 0, 1, 0, 0);                                // the text stays still while the picture zooms
         ctx.filter = 'none';
         drawHook(ctx, w, h, t, hook, masks?.length ? () => drawPerson(ctx, w, h, masks, frame.timestamp, zoom, filter, (g) => paint(g, ...box), (g, c) => cutOutPainter(c, steady, frame.timestamp, turn)(g, ...box)) : null);
-        if (hook?.style !== 'intro' || t >= hookLength(hook)) drawText(ctx, w, h, t, text);   // the intro has its own words
+        drawText(ctx, w, h, t, text, hook?.style === 'intro' && t < hookLength(hook));   // the intro has its own words
         frame.close();
       }
       await pic.add(t, 1 / fps);
