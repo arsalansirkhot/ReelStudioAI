@@ -20,11 +20,13 @@ Every video is a project. `web/keep.js` writes its choices down 0.2 s after each
 
 ## Single videos and vlogs
 
-A vlog has several clips: some with talking, some with B-roll that lies on top of the talking or plays on its own. `web/vlog.js` holds the idea. All clips stand one after another on one hidden line of time that never changes, so pauses, repeats, transcribing and subtitles work on it just as on a single video. The order in the vlog is only the order of the kept parts (`keep`); B-roll on its own is one more part in between, and `shots` is the same list with the pictures of the B-roll on top. The preview plays one small copy of all clips joined together; saving reads the clips themselves, and fills the vlog's shape with each of them.
+A vlog has several clips: some with talking, some with B-roll that lies on top of the talking or plays on its own. `web/vlog.js` holds the idea. All clips stand one after another on one hidden line of time that never changes, so pauses, repeats, transcribing and subtitles work on it just as on a single video. The order in the vlog is only the order of the kept parts (`keep`); B-roll on its own is one more part in between, and `shots` is the same list with the pictures of the B-roll on top. The preview plays one small copy of all clips joined together; saving reads the clips themselves. Each clip fills the vlog's shape until it is placed by hand.
 
 ## Moving the picture by hand
 
 A pinch (or the mouse wheel) on the preview zooms the video, and a drag beside the texts moves it; a drag on the title, a subtitle or punch word still moves that text. `S.views` holds the result, `{z, x, y}` for the whole video (`all`) or for each clip of a vlog (its id), and `place` in `frame.js` turns it into a position for the preview and the saved video alike. The sentence zoom comes on top of it.
+
+A clip of another shape than the vlog's is never cropped beforehand, so a pinch can bring all of it into view. Because the preview plays one joined video, every copy is then a square of 1280 with the clip whole in its middle (`SQUARE`, `mixed` and `inSquare` in `frame.js`; `V.square`), and only the clip's part of it is ever drawn.
 
 ## Audio download
 

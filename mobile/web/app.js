@@ -1,5 +1,5 @@
 import * as D from './dsp.js';
-import { drawBackdrop, filterAt, outputSize, place, ratioOf, turned, turning, zoomRange } from './frame.js';
+import { drawBackdrop, filterAt, inSquare, mixed, outputSize, ownOfWhole, place, ratioOf, turned, turning, zoomRange } from './frame.js';
 import { joinWords, lessons, readDesktop } from './words.js';
 import { FONTS, current, saidAt, drawText, plainWord, punchPlan, shift, spoken, subtitlePlan, titlePlan, wordKey, wordsOf } from './text.js';
 import { alike, retype, roman, skeleton } from './transcript.js';
@@ -60,7 +60,7 @@ const defaults = () => ({
   clean: false, strength: 'natural', preset: 'Normal', ...D.CUT_PRESETS.Normal, offsetDb: -22,
   steady: { on: false, strength: 'balanced' },
   likeness: 0.7, accepted: [], kept: [], manual: [], zoomMode: 'other', flips: [], zoomStyle: 'slow', amount: 15, focus: 35, size: 1080, mono: [],
-  turn: 0, shape: 'original', fill: true, move: 50, views: {}, script: { text: '', language: remembered('language') || 'kokni', into: remembered('into') || 'same', heard: false, lines: [], takes: [], notes: [] },
+  turn: 0, shape: 'original', fill: true, move: 50, views: {}, whole: true, script: { text: '', language: remembered('language') || 'kokni', into: remembered('into') || 'same', heard: false, lines: [], takes: [], notes: [] },
   subs: true, subSize: 0, subCount: 4, subPlain: true, subHot: 'color', subHotColor: '#FFD84A', subAt: { ...HOME.sub },
   chosen: [], punchSize: 16, punchAt: { ...HOME.punch }, punchPlaces: {}, punchEach: false, times: {},
   // from, seconds: in the finished video, so a title at the start stays there; seconds is null for until the end. size: percent of the usual one.
@@ -80,8 +80,13 @@ let keep = [], plan = [], spans = [], repeats = [], text = null, history = [], u
 /** What takes the shake out, or null. */
 const steady = () => (S.steady.on && !unsteadied && V?.steady?.[S.steady.strength]) || null;
 let unsteadied = false;                                                    // looking at the picture as it was recorded
+/** The part of the preview's picture that is the clip: all of it, or what it takes of the square (see frame.js). */
+function onlyClip(v) {
+  const { videoWidth: w, videoHeight: h } = v, [a, b] = V.square ? inSquare(clipAt(V.clips, (v.seeking ? v.shownAt ?? v.currentTime : v.currentTime) + 0.01)) : [1, 1];
+  return [w * (1 - a) / 2, h * (1 - b) / 2, w * a, h * b];
+}
 /** Draws the picture of a <video> as the finished video shows it, steadied and turned. */
-const picturePainter = (v) => turning(steadied((g, ...r) => g.drawImage(v, ...r), steady(), v.shownAt ?? v.currentTime), S.turn);
+const picturePainter = (v) => turning(steadied((g, ...r) => g.drawImage(v, ...onlyClip(v), ...r), steady(), v.shownAt ?? v.currentTime), S.turn);
 /** Length of the finished video. The end card comes after the edit. */
 const full = () => D.totalOf(keep) + (outro?.seconds || 0);
 const view = () => turned(V, S.turn);                                      // the video's size as it is shown
@@ -419,23 +424,26 @@ function seenNow() {
 }
 const viewKey = (clip) => clip?.id ?? 'all';
 /** Where the picture of this clip sits in the frame. The saved video works it out in the same way. */
-const placed = (clip) => place(view(), S.shape, S.fill, S.move / 100, S.views[viewKey(clip)]);
+const shapeNow = () => ratioOf(view(), S.shape), clipView = (clip) => turned(clip || V, S.turn);
+const placed = (clip) => place(clipView(clip), shapeNow(), S.fill, S.move / 100, S.views[viewKey(clip)]);
 /** Puts the picture in its place. fresh: also give the steadied picture the right number of pixels. */
 function placePicture(fresh) {
   const clip = seenNow(), p = placed(clip), [w, h] = size, id = [viewKey(clip), p.x, p.y, p.w, p.h, w, h, S.turn].join(), other = viewKey(clip) !== placedAs.split(',')[0];
   if (id === placedAs && !fresh) return;
   placedAs = id;
+  const bare = p.w < 0.999 || p.h < 0.999;
   for (const { style: v } of [$('video'), $('video2')]) {
-    const bw = p.w * w, bh = p.h * h, [vw, vh] = S.turn % 2 ? [bh, bw] : [bw, bh];
+    const bw = p.w * w, bh = p.h * h, [a, b] = V.square ? inSquare(clip) : [1, 1], [iw, ih] = S.turn % 2 ? [bh, bw] : [bw, bh], vw = iw / a, vh = ih / b;
     v.width = `${vw}px`; v.height = `${vh}px`;
     v.left = `${p.x * w + (bw - vw) / 2}px`; v.top = `${p.y * h + (bh - vh) / 2}px`;
     v.transform = S.turn ? `rotate(${S.turn * 90}deg)` : '';
+    v.clipPath = V.square && bare ? `inset(${50 * (1 - b)}% ${50 * (1 - a)}%)` : '';   // what is beside the clip in the square
   }
   const still = $('steady'), sharp = Math.min(devicePixelRatio || 1, Math.max(1, 2000 / Math.max(p.w * w, p.h * h)), 4000 / Math.max(p.w * w, p.h * h));
   still.hidden = !steady();
   still.style.width = `${p.w * w}px`; still.style.height = `${p.h * h}px`; still.style.left = `${p.x * w}px`; still.style.top = `${p.y * h}px`;
   if ((fresh || other) && !still.hidden) { still.width = Math.round(p.w * w * sharp); still.height = Math.round(p.h * h * sharp); if (!fresh) drawSteady(); }
-  const bare = p.w < 0.999 || p.h < 0.999, c = $('back');
+  const c = $('back');
   if (c.hidden === bare) { c.hidden = !bare; if (bare && !fresh) drawBack(); }
   $('refit').hidden = !S.views[viewKey(clip)];
 }
@@ -470,6 +478,8 @@ for (const v of [$('video'), $('video2')]) {
 }
 
 let shaking = null;
+/** What the kept measuring belongs to. Before 3.8 clips of another shape were measured without their sides. */
+const shakeOf = (v) => (v.square ? `${v.of}|whole` : v.of);
 /** Measures the shake once for each video, and works out the smooth way for this strength. */
 async function ensureSteady(strength) {
   if (V.steady?.[strength]) return true;
@@ -488,7 +498,7 @@ async function ensureSteady(strength) {
         const left = (performance.now() - from) / p * (1 - p) / 1000;
         $('busyMsg').textContent = `Measuring the shake in every frame… ${Math.round(p * 100)}%${p > 0.05 ? `, about ${left < 60 ? `${Math.ceil(left)} s` : `${Math.ceil(left / 60)} min`} left` : ''}`; tick(p);
       }, stop.signal);
-      keepPart(mine.project, 'shake', mine.of, mine.shake);
+      keepPart(mine.project, 'shake', shakeOf(mine), mine.shake);
     }
     busy('Smoothing the movement…');
     mine.steady = { ...mine.steady, [strength]: await ask({ ...mine.shake, strength }) };
@@ -711,7 +721,7 @@ function takeHold() {
 }
 /** Places the picture so that the point that was at from is now at to, times as large as it was when held. */
 function putPicture(from, to, times) {
-  const { clip, at, z: z0 } = hand, key = viewKey(clip), [least, most] = zoomRange(view(), S.shape, S.fill), part = (v) => Math.min(1, Math.max(0, v));
+  const { clip, at, z: z0 } = hand, key = viewKey(clip), [least, most] = zoomRange(clipView(clip), shapeNow(), S.fill), part = (v) => Math.min(1, Math.max(0, v));
   let z = Math.min(most, Math.max(least, z0 * times));
   if (times !== 1 && Math.abs(z - 1) < 0.03) z = 1;                         // the usual size is easy to find again
   const was = S.views[key], k = z / z0, w = at.w * k, h = at.h * k;
@@ -910,7 +920,7 @@ function drawTextTabs() {
 
 function drawBack() {
   const c = $('back'), v = picture.front;
-  if (!c.hidden && v.readyState >= 2) drawBackdrop(c.getContext('2d'), c.width, c.height, picturePainter(v), view());
+  if (!c.hidden && v.readyState >= 2) drawBackdrop(c.getContext('2d'), c.width, c.height, picturePainter(v), clipView(seenNow()));
 }
 function row(text, small, ...buttons) {
   const li = document.createElement('li'), d = document.createElement('div'), s = document.createElement('small');
@@ -1078,7 +1088,7 @@ function draw() {
 
   drawMono();
   choose('ratio', S.shape); choose('fill', S.fill ? 1 : 0); $('move').value = 100 * (S.views[viewKey(seenNow())]?.[moveSide()] ?? S.move / 100);
-  $('fitting').hidden = S.shape === 'original'; $('moveRow').hidden = !S.fill;
+  $('fitting').hidden = S.shape === 'original' && !V.square; $('moveRow').hidden = !S.fill;
   drawBroll(); drawShelf(); drawScript(); drawTitleTab(); drawTextTabs(); drawEnds();
 
   choose('size', S.size);
@@ -1357,13 +1367,14 @@ setInterval(keepNow, 3000);
 /** Puts the kept choices back, with everything they need. What cannot be made again is switched off, and said. */
 async function putBack(work) {
   const s = filled(work.S), { of } = V, lost = [];
+  if (V.square && !work.S.whole) for (const c of V.clips) if (s.views[c.id]) s.views[c.id] = ownOfWhole(turned(V, s.turn), turned(c, s.turn), s.shape, s.fill, s.move / 100, s.views[c.id]);
   if (s.clean) {
     const kept = await keptPart(V.project, 'clean', of);
     if (kept?.strength === s.strength && !V.clips) { busy('Getting your work back…'); V.cleaned = { [s.strength]: { pcm: kept.pcm, ...await run('analyse', { pcm: kept.pcm }) } }; }
     else if (!(await ensureClean(s.strength, s, kept))) { s.clean = false; lost.push('the cleaned sound'); }
   }
   if (s.steady.on) {
-    V.shake = await keptPart(V.project, 'shake', of);
+    V.shake = await keptPart(V.project, 'shake', shakeOf(V));
     if (!(await ensureSteady(s.steady.strength))) { s.steady.on = false; lost.push('Stabilise'); }
   }
   if (s.music.id && !(await ensureSong(s.music))) { s.music.id = null; lost.push('the music'); }
@@ -1656,15 +1667,15 @@ async function makeVlog(list, card, work) {
     if (old) keepNow();
     for (const c of list) { const from = c.from ?? nextFrom([...list, ...clips].filter((x) => x.from !== undefined)); Object.assign(c, { from, to: from + c.duration }); clips.push(c); }
     clips.sort((a, b) => a.from - b.from);
-    const size = { width, height };
+    const size = { width, height }, square = mixed(clips, size) && clips;
     for (const [i, c] of clips.entries()) {
-      const of = `${signature(c)}|${width}x${height}`;
+      const of = `${signature(c)}|${square ? 'square' : `${width}x${height}`}`;
       if (c.lightOf === of) continue;
       const say = `Getting clip ${i + 1} of ${clips.length} ready for smooth playback, once for each clip…`;
       busy(say, cancel);
       let light = await keptPart(card.id, `light:${c.id}`, of);
       for (let tries = 0; !light && tries < 4; tries++) {
-        try { light = await lightCopy(c, (p) => { $('busyMsg').textContent = `${say} ${later(p)}`; tick((i + p) / clips.length); }, async () => { while (document.hidden && !stop.now) await new Promise((ok) => setTimeout(ok, 300)); return !stop.now; }, size); }
+        try { light = await lightCopy(c, (p) => { $('busyMsg').textContent = `${say} ${later(p)}`; tick((i + p) / clips.length); }, async () => { while (document.hidden && !stop.now) await new Promise((ok) => setTimeout(ok, 300)); return !stop.now; }, size, !!square); }
         catch (e) { console.error(e); if (tries === 3) throw e; await new Promise((ok) => setTimeout(ok, 800)); continue; }
         if (!light && !stop.now) throw new Error('this phone cannot make the small copy for the preview');
         if (light) keepPart(card.id, `light:${c.id}`, of, light);
@@ -1681,7 +1692,7 @@ async function makeVlog(list, card, work) {
     P.stop();
     if (old) URL.revokeObjectURL(old.url); else { keepNow(); letGo(); }
     for (const c of clips) c.pcm = null;                                   // it is in raw now
-    V = { clips, width, height, fps, duration, of: clips.map(signature).join('/'), name: card.name, project: card.id, card: { ...card }, raw, db, peaks, lufs, peak, cleaned: {}, repeats: [], thumbs: [], url, joined, lay: Promise.resolve(0) };
+    V = { clips, width, height, fps, duration, of: clips.map(signature).join('/'), name: card.name, project: card.id, card: { ...card }, raw, db, peaks, lufs, peak, cleaned: {}, repeats: [], thumbs: [], url, joined, square, lay: Promise.resolve(0) };
     phone?.ownClips?.(card.id, JSON.stringify(clips.map((c) => ({ clip: c.id, of: signature(c) }))));
     board = null;
     await begin(work);
@@ -2574,7 +2585,7 @@ $('shape').onclick = () => openTab('shape');
 onChoice('ratio', (v) => change((s) => { s.shape = v; }));
 onChoice('fill', (v) => change((s) => { if (s.fill !== (v === '1')) s.views = {}; s.fill = v === '1'; }));
 /** The side on which the picture has room to move. */
-const moveSide = () => (view().width / view().height > ratioOf(view(), S.shape) ? 'x' : 'y');
+const moveSide = () => { const { width, height } = clipView(seenNow()); return width / height > shapeNow() ? 'x' : 'y'; };
 onSlide('move', (s, v) => { const k = viewKey(seenNow()); if (s.views[k]) s.views = { ...s.views, [k]: { ...s.views[k], [moveSide()]: v / 100 } }; else s.move = v; });
 onChoice('into', (v) => { remember('into', v); change((s) => { s.script.into = v; }); });
 onChoice('language', (v) => { remember('language', v); change((s) => { s.script.language = v; }); });

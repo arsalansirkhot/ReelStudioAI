@@ -14,7 +14,16 @@ export const turning = (draw, turn) => (g, x, y, w, h) => {
 /** The filter for a frame: parts in black and white, and how bright the hook makes it. mono: [[from, to]] and t in the original video's seconds. */
 export const filterAt = (mono, t, bright = 1) => [mono.some(([a, b]) => t >= a && t < b) && 'grayscale(1) contrast(1.08)', bright !== 1 && `brightness(${bright})`].filter(Boolean).join(' ');
 
-export const ratioOf = (src, shape) => SHAPES[shape] || src.width / src.height;
+/** Width over height of the frame. shape: one of SHAPES, or the number itself. */
+export const ratioOf = (src, shape) => (typeof shape === 'number' ? shape : SHAPES[shape] || src.width / src.height);
+
+/**
+ * When the clips of a vlog have different shapes, the preview's copy is this square, with each clip whole in its middle,
+ * so that none of it is lost. inSquare: the part of the square that a clip takes, [width, height].
+ */
+export const SQUARE = 1280;
+export const mixed = (clips, to) => clips.some((c) => Math.abs(c.width / c.height / (to.width / to.height) - 1) > 0.004);
+export const inSquare = ({ width, height }) => [Math.min(1, width / height), Math.min(1, height / width)];
 
 /** How far the picture can be pinched: from where all of it shows to five times the size that fills the frame. */
 export function zoomRange(src, shape, fill) {
@@ -37,6 +46,16 @@ export function place(src, shape, fill, move, own) {
   }
   const w = Math.min(1, k), h = Math.min(1, 1 / k);
   return { x: (1 - w) / 2, y: (1 - h) / 2, w, h };
+}
+
+/**
+ * Before 3.8 a clip was first cropped to the vlog's shape, and own was counted on what was left. Gives the own with which
+ * the whole clip shows the same. view: the vlog's size, clip: the clip's size, both as turned.
+ */
+export function ownOfWhole(view, clip, shape, fill, move, own) {
+  const ratio = ratioOf(view, shape), old = place(view, ratio, fill, move, own), k = clip.width / clip.height / (view.width / view.height), whole = place(clip, ratio, fill, move);
+  const w = old.w * Math.max(1, k), h = old.h * Math.max(1, 1 / k), share = (start, size, cut) => (Math.abs(1 - size) < 1e-3 ? 0.5 : Math.min(1, Math.max(0, (start - (size - cut) / 2) / (1 - size))));
+  return { z: w / whole.w, x: share(old.x, w, old.w), y: share(old.y, h, old.h) };
 }
 
 /** Saved size. short: pixels on the shorter side, 0 for as large as the original gives. Never enlarges a cropped picture. */

@@ -162,15 +162,17 @@ export function covers([x, y, turn, size], zoom, w, h) {
   return true;
 }
 /**
- * moves: [{t, move, cut}] for every frame, in a picture of w by h. Returns {t, fix, zoom}: fix has x, y (parts of the
+ * moves: [{t, move, cut}] for every frame, in a picture of w by h, or of the move's own w and h (clips of a vlog). Returns {t, fix, zoom}: fix has x, y (parts of the
  * width), turn and size for each frame, and zoom is what the whole video is enlarged by so that no edge shows.
  */
-export function steadyPath(moves, w, h, strength) {
+export function steadyPath(moves, W, H, strength) {
+  const sizeAt = (i) => [moves[i].w || W, moves[i].h || H];
   const { crop, calm } = STRENGTHS[strength], n = moves.length, most = 1 / (1 - crop), fix = new Float64Array(4 * n);
   const fps = (n - 1) / Math.max(1e-3, moves[n - 1].t - moves[0].t) || 30, starts = moves.flatMap((m, i) => (!i || m.cut ? [i] : []));
   starts.forEach((from, k) => {                                            // a new shot starts afresh
     const to = starts[k + 1] ?? n, len = to - from;
     if (len < 3) return;
+    const [w, h] = sizeAt(from);
     const path = [0, 1, 2, 3].map((c) => { const p = new Float64Array(len); for (let i = 1; i < len; i++) p[i] = p[i - 1] + moves[from + i].move[c]; return p; });
     let calmer = path.map((p) => smooth(p, calm * fps));
     const inside = () => {                                                 // no further from the real path than the crop allows
@@ -187,9 +189,9 @@ export function steadyPath(moves, w, h, strength) {
     for (let i = 0; i < len; i++) for (let j = 0; j < 4; j++) fix[4 * (from + i) + j] = calmer[j][i] - path[j][i];
   });
   let lo = 1, hi = most;
-  const all = (zoom) => { for (let i = 0; i < n; i++) if (!covers(fix.subarray(4 * i, 4 * i + 4), zoom, w, h)) return false; return true; };
+  const all = (zoom) => { for (let i = 0; i < n; i++) if (!covers(fix.subarray(4 * i, 4 * i + 4), zoom, ...sizeAt(i))) return false; return true; };
   for (let s = 0; s < 12; s++) { const m = (lo + hi) / 2; if (all(m)) hi = m; else lo = m; }
-  for (let i = 0; i < n; i++) { fix[4 * i] /= w; fix[4 * i + 1] /= w; }
+  for (let i = 0; i < n; i++) { const [w] = sizeAt(i); fix[4 * i] /= w; fix[4 * i + 1] /= w; }
   return { t: Float64Array.from(moves, (m) => m.t), fix, zoom: hi };
 }
 
